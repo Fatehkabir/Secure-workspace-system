@@ -135,7 +135,7 @@ public final class GoogleSignIn {
             String authCode = queryValue(query, "code");
             String error = queryValue(query, "error");
             byte[] page = html(error == null && state.equals(returnedState)
-                    ? "Signed in. You can close this tab and return to Exam Workspace."
+                    ? "Signed in. You can close this tab and return to " + com.examworkspace.AppInfo.NAME + "."
                     : "Sign-in did not finish. You can close this tab and try again.")
                     .getBytes(StandardCharsets.UTF_8);
             exchange.getResponseHeaders().add("Content-Type", "text/html; charset=utf-8");

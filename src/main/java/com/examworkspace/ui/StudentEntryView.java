@@ -5,6 +5,7 @@ import javafx.geometry.Pos;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
@@ -16,7 +17,7 @@ public class StudentEntryView extends HBox {
     public StudentEntryView(ExamWorkspaceApp app) {
         getStyleClass().add("auth-root");
 
-        Label kicker = new Label("STUDENT");
+        Label kicker = new Label("STUDENT WORKSPACE");
         kicker.getStyleClass().add("dash-kicker");
         Label title = new Label("Join an exam");
         title.getStyleClass().add("form-title");
@@ -25,12 +26,13 @@ public class StudentEntryView extends HBox {
         subtitle.getStyleClass().add("form-subtitle");
         subtitle.setWrapText(true);
 
-        javafx.scene.control.TextField guestName = new javafx.scene.control.TextField();
+        TextField guestName = new TextField();
         guestName.setPromptText("Your name / username");
 
         Button guest = new Button("Continue as guest");
+        guest.setDefaultButton(true);
         guest.setMaxWidth(Double.MAX_VALUE);
-        guest.getStyleClass().addAll("pink", "lg");
+        guest.getStyleClass().addAll("primary", "lg");
         Motion.press(guest);
         guest.setOnAction(e -> {
             String name = guestName.getText() == null ? "" : guestName.getText().strip();
@@ -41,7 +43,7 @@ public class StudentEntryView extends HBox {
             }
         });
 
-        VBox guestBox = new VBox(8, Ui.field("Name / Username", guestName), guest);
+        VBox guestBox = new VBox(10, Ui.field("Name / Username", guestName), guest);
 
         Label or = new Label("OR");
         or.getStyleClass().add("or-label");
@@ -54,13 +56,13 @@ public class StudentEntryView extends HBox {
         HBox divider = new HBox(10, lineLeft, or, lineRight);
         divider.setAlignment(Pos.CENTER);
 
-        Button signIn = new Button("Sign in");
+        Button signIn = new Button("Student sign in");
         signIn.setMaxWidth(Double.MAX_VALUE);
-        signIn.getStyleClass().addAll("primary", "lg");
+        signIn.getStyleClass().addAll("quiet", "lg");
         Motion.press(signIn);
         signIn.setOnAction(e -> app.showStudentLogin());
 
-        Button create = new Button("Create account");
+        Button create = new Button("Create student account");
         create.setMaxWidth(Double.MAX_VALUE);
         create.getStyleClass().addAll("quiet", "lg");
         Motion.press(create);
@@ -72,22 +74,22 @@ public class StudentEntryView extends HBox {
         footer.setAlignment(Pos.CENTER);
         footer.getStyleClass().add("form-footer");
 
-        Hyperlink serverLink = new Hyperlink("Server: " + com.examworkspace.db.Database.getServerDisplayName());
-        serverLink.setStyle("-fx-font-size: 11px; -fx-text-fill: #94a3b8;");
-        serverLink.setOnAction(e -> ServerConfigDialog.show(this, () -> {
-            serverLink.setText("Server: " + com.examworkspace.db.Database.getServerDisplayName());
-        }));
-        HBox serverFooter = new HBox(serverLink);
+        Button serverBtn = new Button("Server: " + com.examworkspace.db.Database.getServerDisplayName(),
+                Icons.of(Icons.SERVER, 13));
+        serverBtn.getStyleClass().add("server-badge");
+        Motion.press(serverBtn);
+        serverBtn.setOnAction(e -> ServerConfigDialog.show(this, () ->
+                serverBtn.setText("Server: " + com.examworkspace.db.Database.getServerDisplayName())));
+        HBox serverFooter = new HBox(serverBtn);
         serverFooter.setAlignment(Pos.CENTER);
 
-        VBox form = new VBox(18,
-                new VBox(6, kicker, title, subtitle),
+        VBox form = new VBox(15,
+                new VBox(5, kicker, title, subtitle),
                 guestBox,
                 divider,
-                signIn,
-                create,
+                new VBox(10, signIn, create),
                 footer,
                 serverFooter);
-        AuthLayout.fill(this, form);
+        AuthLayout.fill(this, form, AuthLayout.Role.STUDENT);
     }
 }

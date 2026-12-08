@@ -199,8 +199,9 @@ public class RoomService {
     }
 
     public static List<RoomMember> listAllMembers(long roomId) {
-        long timeoutThreshold = System.currentTimeMillis() - 8000;
         try (Connection conn = Database.connect()) {
+            long now = Database.currentDbTime(conn);
+            long timeoutThreshold = now - 15000;
             try (PreparedStatement autoLeave = conn.prepareStatement(
                     "UPDATE room_members SET left_at = COALESCE(last_seen_at, ?) WHERE room_id = ? AND left_at IS NULL AND (last_seen_at IS NULL OR last_seen_at < ?)")) {
                 autoLeave.setLong(1, timeoutThreshold);
@@ -249,8 +250,9 @@ public class RoomService {
     }
 
     public List<RoomMember> listMembers(Room room) {
-        long timeoutThreshold = System.currentTimeMillis() - 8000;
         try (Connection conn = Database.connect()) {
+            long now = Database.currentDbTime(conn);
+            long timeoutThreshold = now - 12000;
             try (PreparedStatement autoLeave = conn.prepareStatement(
                     "UPDATE room_members SET left_at = COALESCE(last_seen_at, ?) WHERE room_id = ? AND left_at IS NULL AND (last_seen_at IS NULL OR last_seen_at < ?)")) {
                 autoLeave.setLong(1, timeoutThreshold);

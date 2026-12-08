@@ -56,7 +56,7 @@ public class LoginView extends HBox {
 
         Label googleMark = new Label("G");
         googleMark.getStyleClass().add("google-mark");
-        Button google = new Button("Sign in with Google", googleMark);
+        Button google = new Button("Continue with Google", googleMark);
         google.setMaxWidth(Double.MAX_VALUE);
         google.getStyleClass().addAll("google-button", "lg");
         Motion.press(google);
@@ -64,23 +64,34 @@ public class LoginView extends HBox {
 
         Hyperlink register = new Hyperlink("Create one");
         register.setOnAction(e -> app.showRegister());
-        HBox footer = new HBox(2, new Label("No account yet?"), register);
+        HBox footer = new HBox(4, new Label("No account yet?"), register);
         footer.setAlignment(Pos.CENTER);
         footer.getStyleClass().add("form-footer");
 
         Hyperlink student = new Hyperlink("Join as a student");
         student.setOnAction(e -> app.showStudentEntry());
-        HBox studentFooter = new HBox(2, new Label("Taking an exam?"), student);
+        HBox studentFooter = new HBox(4, new Label("Taking an exam?"), student);
         studentFooter.setAlignment(Pos.CENTER);
         studentFooter.getStyleClass().add("form-footer");
 
-        Hyperlink serverLink = new Hyperlink("Server: " + com.examworkspace.db.Database.getServerDisplayName());
-        serverLink.setStyle("-fx-font-size: 11px; -fx-text-fill: #94a3b8;");
-        serverLink.setOnAction(e -> ServerConfigDialog.show(this, () -> {
-            serverLink.setText("Server: " + com.examworkspace.db.Database.getServerDisplayName());
-        }));
-        HBox serverFooter = new HBox(serverLink);
+        Button serverBtn = new Button("Server: " + com.examworkspace.db.Database.getServerDisplayName(),
+                Icons.of(Icons.SERVER, 13));
+        serverBtn.getStyleClass().add("server-badge");
+        Motion.press(serverBtn);
+        serverBtn.setOnAction(e -> ServerConfigDialog.show(this, () ->
+                serverBtn.setText("Server: " + com.examworkspace.db.Database.getServerDisplayName())));
+        HBox serverFooter = new HBox(serverBtn);
         serverFooter.setAlignment(Pos.CENTER);
+
+        VBox form = new VBox(15,
+                new VBox(5, kicker, title, subtitle),
+                new VBox(12, Ui.field("Username", username), Ui.field("Password", password)),
+                banner,
+                signIn,
+                divider,
+                google,
+                new VBox(6, footer, studentFooter),
+                serverFooter);
 
         signIn.setOnAction(e -> {
             banner.setVisible(false);
@@ -99,17 +110,7 @@ public class LoginView extends HBox {
             });
         });
 
-        VBox form = new VBox(18,
-                new VBox(6, kicker, title, subtitle),
-                new VBox(14, Ui.field("Username", username), Ui.field("Password", password)),
-                banner,
-                signIn,
-                divider,
-                google,
-                footer,
-                studentFooter,
-                serverFooter);
-        AuthLayout.fill(this, form);
+        AuthLayout.fill(this, form, AuthLayout.Role.TEACHER);
         Platform.runLater(username::requestFocus);
     }
 

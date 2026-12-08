@@ -1,5 +1,6 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.ExamWorkspaceApp;
 import com.examworkspace.apps.AppLauncher;
 import com.examworkspace.browser.UrlAllowlistPolicy;
@@ -23,7 +24,6 @@ import javafx.beans.binding.Bindings;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
-import javafx.geometry.Insets;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.Scene;
@@ -34,11 +34,14 @@ import javafx.scene.control.Label;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.control.Separator;
 import javafx.scene.control.SelectionMode;
+import javafx.scene.control.Separator;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.KeyCode;
+import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -55,25 +58,29 @@ public class RoomView extends AppShell {
     private final ObservableList<AppEntry> apps = FXCollections.observableArrayList();
     private final FilteredList<AppEntry> visible = new FilteredList<>(apps, app -> true);
     private final ListView<AppEntry> list = new ListView<>(visible);
-    private final StackPane body = new StackPane();
-    private final VBox listArea = new VBox(12);
+    private final StackPane appsTabRoot = new StackPane();
+    private final VBox appsTabContainer = new VBox(12);
+    private final VBox listArea = new VBox(10);
     private final VBox emptyArea;
     private final Label subtitle = new Label();
     private final Label selectionLabel = new Label();
-    private final TextField search = Ui.searchField("Search apps in this room");
+    private final TextField search = Ui.searchField("Search apps in this room...");
     private final RoomMonitorPanel monitorPanel;
+    private final StackPane tabContentHost = new StackPane();
+    private final SegmentedTabs workspaceTabs = new SegmentedTabs();
 
     private ScreenShareServer screenServer;
     private ScreenCaptureBroadcaster screenBroadcaster;
     private Button shareScreenBtn;
     private Button allowExitBtn;
+    private Button webPolicyBtn;
 
     public RoomView(ExamWorkspaceApp app, Teacher teacher, RoomService rooms, Room room) {
         super(app, teacher, room.name());
         this.rooms = rooms;
         this.room = room;
 
-        Hyperlink crumb = new Hyperlink("Rooms");
+        Hyperlink crumb = new Hyperlink("Exam Rooms");
         crumb.setOnAction(e -> app.showDashboard(teacher));
         Label crumbSeparator = new Label("/");
         Label crumbCurrent = new Label(room.name());
@@ -84,31 +91,68 @@ public class RoomView extends AppShell {
 
         Label title = new Label(room.name());
         title.getStyleClass().add("page-title");
+
+        Button roomCodePill = new Button(room.roomCode(), Icons.of(Icons.COPY, 12, "icon-accent"));
+        roomCodePill.getStyleClass().add("room-code-pill");
+        roomCodePill.setTooltip(new Tooltip("Click to copy room ID"));
+        Motion.press(roomCodePill);
+        roomCodePill.setOnAction(e -> {
+            ClipboardContent clip = new ClipboardContent();
+            clip.putString(room.roomCode());
+            Clipboard.getSystemClipboard().setContent(clip);
+            Ui.toast(this, "Room ID " + room.roomCode() + " copied", true);
+        });
+
+        HBox titleRow = new HBox(10, title, roomCodePill);
+        titleRow.setAlignment(Pos.CENTER_LEFT);
         subtitle.getStyleClass().add("page-subtitle");
 
-        search.textProperty().addListener((obs, old, text) -> applyFilter(text));
-
-        Button addInstalled = Ui.primaryButton("Add apps", Icons.PLUS);
-        addInstalled.setOnAction(e -> addInstalledApps());
-
-        Button browse = new Button("Browse for a program", Icons.of(Icons.FILE, 16));
-        browse.setOnAction(e -> browseForExecutable());
-
-        Button webPolicy = new Button("Website restrictions");
-        webPolicy.setOnAction(e -> openUrlPolicyDialog());
-
-        shareScreenBtn = new Button("Share Screen", Icons.of(Icons.MONITOR, 16));
-        shareScreenBtn.getStyleClass().add("primary");
-        shareScreenBtn.setOnAction(e -> toggleScreenShare());
-
+        // Room Controls Strip (overflow-safe FlowPane)
         allowExitBtn = new Button();
+        Motion.press(allowExitBtn);
         updateAllowExitButtonState(rooms.isStudentExitAllowed(room.id()));
         allowExitBtn.setOnAction(e -> toggleAllowExit());
 
-        HBox header = new HBox(12,
-                new VBox(4, breadcrumb, title, subtitle), Ui.spacer(), search, browse, webPolicy, allowExitBtn, shareScreenBtn, addInstalled);
-        header.setAlignment(Pos.CENTER_LEFT);
+        webPolicyBtn = new Button("Website Policy", Icons.of(Icons.GLOBE, 14));
+        webPolicyBtn.getStyleClass().addAll("quiet", "sm");
+        Motion.press(webPolicyBtn);
+        webPolicyBtn.setOnAction(e -> openUrlPolicyDialog());
+        updateWebPolicyButtonLabel();
+
+        shareScreenBtn = Ui.primaryButton("Share Screen", Icons.MONITOR);
+        shareScreenBtn.getStyleClass().add("sm");
+        shareScreenBtn.setOnAction(e -> toggleScreenShare());
+
+        Button addInstalled = new Button("Add apps", Icons.of(Icons.PLUS, 14));
+        addInstalled.getStyleClass().addAll("quiet", "sm");
+        Motion.press(addInstalled);
+        addInstalled.setOnAction(e -> addInstalledApps());
+
+        Button browse = new Button("Browse .exe", Icons.of(Icons.FOLDER, 14));
+        browse.getStyleClass().addAll("quiet", "sm");
+        Motion.press(browse);
+        browse.setOnAction(e -> browseForExecutable());
+
+        FlowPane controlStrip = new FlowPane(8, 8, allowExitBtn, webPolicyBtn, shareScreenBtn, addInstalled, browse);
+        controlStrip.setAlignment(Pos.CENTER_LEFT);
+
+        VBox header = new VBox(10,
+                new VBox(3, breadcrumb, titleRow, subtitle),
+                controlStrip);
         header.getStyleClass().add("page-header");
+
+        // Allowed Applications Tab Content
+        search.textProperty().addListener((obs, old, text) -> applyFilter(text));
+        Button tabAddBtn = Ui.primaryButton("Add from PC", Icons.PLUS);
+        tabAddBtn.getStyleClass().add("sm");
+        tabAddBtn.setOnAction(e -> addInstalledApps());
+        Button tabBrowseBtn = new Button("Browse .exe", Icons.of(Icons.FOLDER, 14));
+        tabBrowseBtn.getStyleClass().addAll("quiet", "sm");
+        Motion.press(tabBrowseBtn);
+        tabBrowseBtn.setOnAction(e -> browseForExecutable());
+
+        HBox appsToolbar = new HBox(10, search, Ui.spacer(), tabBrowseBtn, tabAddBtn);
+        appsToolbar.setAlignment(Pos.CENTER_LEFT);
 
         list.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
         list.setCellFactory(view -> new AppRow());
@@ -119,14 +163,16 @@ public class RoomView extends AppShell {
                 removeApps(List.copyOf(list.getSelectionModel().getSelectedItems()));
             }
         });
-        list.setPrefHeight(360);
+        VBox.setVgrow(list, Priority.ALWAYS);
 
         selectionLabel.getStyleClass().add("selection-count");
-        Button launchSelected = new Button("Launch", Icons.of(Icons.PLAY, 15));
-        launchSelected.getStyleClass().add("sm");
+        Button launchSelected = new Button("Launch", Icons.of(Icons.PLAY, 14));
+        launchSelected.getStyleClass().addAll("quiet", "sm");
+        Motion.press(launchSelected);
         launchSelected.setOnAction(e -> launch(List.copyOf(list.getSelectionModel().getSelectedItems())));
-        Button removeSelected = new Button("Remove from room", Icons.of(Icons.TRASH, 15));
+        Button removeSelected = new Button("Remove from room", Icons.of(Icons.TRASH, 14));
         removeSelected.getStyleClass().addAll("danger", "sm");
+        Motion.press(removeSelected);
         removeSelected.setOnAction(e -> removeApps(List.copyOf(list.getSelectionModel().getSelectedItems())));
 
         HBox selectionBar = new HBox(8, selectionLabel, Ui.spacer(), launchSelected, removeSelected);
@@ -140,7 +186,8 @@ public class RoomView extends AppShell {
                     selectionLabel.setText(count == 1 ? "1 app selected" : count + " apps selected");
                 });
 
-        listArea.getChildren().setAll(list, selectionBar);
+        listArea.getChildren().setAll(appsToolbar, list, selectionBar);
+        VBox.setVgrow(listArea, Priority.ALWAYS);
 
         Button addFirst = Ui.primaryButton("Add apps from this PC", Icons.PLUS);
         addFirst.setOnAction(e -> addInstalledApps());
@@ -148,20 +195,61 @@ public class RoomView extends AppShell {
                 "Add the programs students are allowed to open during this exam. "
                         + "Everything installed on this computer is available.", addFirst);
 
+        appsTabRoot.getChildren().setAll(listArea);
+        appsTabContainer.getChildren().setAll(appsTabRoot);
+        VBox.setVgrow(appsTabRoot, Priority.ALWAYS);
+
+        // Live Monitor & Roster/Submissions
         this.monitorPanel = new RoomMonitorPanel(room);
+        monitorPanel.setNotifier(message -> Ui.toast(this, "Violation: " + message, false));
 
-        Label monitorHeading = new Label("Live Monitor");
-        monitorHeading.getStyleClass().add("page-title");
-        Label monitorSubtitle = new Label("Updates automatically — no need to refresh.");
-        monitorSubtitle.getStyleClass().add("page-subtitle");
-        VBox monitorHeader = new VBox(2, monitorHeading, monitorSubtitle);
+        // Animated Segmented Workspace Tabs
+        int monitorIdx = workspaceTabs.addTab("monitor", "Live Monitor", Icons.SHIELD);
+        int appsIdx = workspaceTabs.addTab("apps", "Allowed Applications", Icons.APPS);
+        int rosterIdx = workspaceTabs.addTab("roster", "Roster & Submissions", Icons.USERS);
 
-        VBox page = new VBox(28, body, new Separator(), monitorHeader, monitorPanel);
-        ScrollPane scroll = new ScrollPane(page);
-        scroll.setFitToWidth(true);
-        scroll.setStyle("-fx-background-color: transparent; -fx-background: transparent;");
+        Runnable syncMonitorBadge = () -> {
+            int locked = monitorPanel.lockedCountProperty().get();
+            int violations = monitorPanel.violationCountProperty().get();
+            if (locked > 0) {
+                workspaceTabs.setBadge(monitorIdx, String.valueOf(locked), true);
+            } else if (violations > 0) {
+                workspaceTabs.setBadge(monitorIdx, String.valueOf(violations), false);
+            } else {
+                workspaceTabs.setBadge(monitorIdx, null, false);
+            }
+        };
+        monitorPanel.lockedCountProperty().addListener((obs, o, n) -> syncMonitorBadge.run());
+        monitorPanel.violationCountProperty().addListener((obs, o, n) -> syncMonitorBadge.run());
 
-        monitorPanel.setNotifier(message -> Ui.toast(this, "🚨 " + message, false));
+        Runnable syncRosterBadge = () -> {
+            int active = monitorPanel.activeStudentCountProperty().get();
+            int subs = monitorPanel.submissionCountProperty().get();
+            if (subs > 0 || active > 0) {
+                workspaceTabs.setBadge(rosterIdx, active + " / " + subs, false);
+            } else {
+                workspaceTabs.setBadge(rosterIdx, null, false);
+            }
+        };
+        monitorPanel.activeStudentCountProperty().addListener((obs, o, n) -> syncRosterBadge.run());
+        monitorPanel.submissionCountProperty().addListener((obs, o, n) -> syncRosterBadge.run());
+
+        workspaceTabs.setOnSelect((index, direction) -> {
+            Node target = switch (index) {
+                case 1 -> appsTabContainer;
+                case 2 -> monitorPanel.getRosterAndSubmissionsPane();
+                default -> monitorPanel;
+            };
+            tabContentHost.getChildren().setAll(target);
+            Motion.tabSwitch(target, direction);
+        });
+
+        tabContentHost.getChildren().setAll(monitorPanel);
+        VBox.setVgrow(tabContentHost, Priority.ALWAYS);
+
+        VBox workspaceBody = new VBox(14, workspaceTabs, tabContentHost);
+        VBox.setVgrow(tabContentHost, Priority.ALWAYS);
+
         sceneProperty().addListener((obs, oldScene, newScene) -> {
             if (newScene != null) {
                 monitorPanel.startPolling();
@@ -171,14 +259,26 @@ public class RoomView extends AppShell {
             }
         });
 
-        setPage(header, scroll);
+        setPage(header, workspaceBody);
         refresh();
+        workspaceTabs.setBadge(appsIdx, String.valueOf(apps.size()), false);
+    }
+
+    private void updateWebPolicyButtonLabel() {
+        try {
+            UrlAllowlistPolicy p = RoomUrlPolicyService.loadPolicy(room.id());
+            if (p != null && p.enabled()) {
+                webPolicyBtn.setText("Website Policy (" + p.rules().size() + ")");
+            } else {
+                webPolicyBtn.setText("Website Policy");
+            }
+        } catch (Exception ignored) {
+        }
     }
 
     private void openUrlPolicyDialog() {
         UrlAllowlistPolicy current = RoomUrlPolicyService.loadPolicy(room);
 
-        // ── Controls ──────────────────────────────────────────────────────────
         CheckBox enabled = new CheckBox("Enforce website allowlist while students are in this room");
         enabled.setSelected(current.enabled());
         enabled.setTooltip(new Tooltip("When on, browsers may only open the sites listed below. "
@@ -200,8 +300,6 @@ public class RoomView extends AppShell {
         hint.setWrapText(true);
         hint.getStyleClass().add("cred-note");
 
-        // Live draft of the rules; rows are added/removed individually instead of
-        // making the teacher edit a raw text block.
         final ObservableList<UrlAllowlistPolicy.Rule> draftRules =
                 FXCollections.observableArrayList(current.rules());
 
@@ -217,10 +315,9 @@ public class RoomView extends AppShell {
         input.setPromptText("Add a website, e.g. socrative.com");
         HBox.setHgrow(input, Priority.ALWAYS);
         Button addButton = Ui.primaryButton("Add site", Icons.PLUS);
+        addButton.getStyleClass().add("sm");
 
-        Runnable rebuild = () -> {
-            ruleList.getChildren().setAll(buildRuleRows(draftRules));
-        };
+        Runnable rebuild = () -> ruleList.getChildren().setAll(buildRuleRows(draftRules));
 
         Runnable addFromInput = () -> {
             String raw = input.getText() == null ? "" : input.getText().trim();
@@ -236,8 +333,7 @@ public class RoomView extends AppShell {
                 if (candidate.isEmpty() || candidate.startsWith("#")) {
                     continue;
                 }
-                java.util.List<UrlAllowlistPolicy.Rule> parsed =
-                        UrlAllowlistPolicy.parseFriendly(candidate);
+                List<UrlAllowlistPolicy.Rule> parsed = UrlAllowlistPolicy.parseFriendly(candidate);
                 if (parsed.isEmpty()) {
                     badLine = candidate;
                     badIsDuplicate = false;
@@ -280,36 +376,35 @@ public class RoomView extends AppShell {
         summary.getStyleClass().add("url-summary");
         summary.setWrapText(true);
         summary.setText(UrlAllowlistPolicy.describeRules(draftRules));
-        draftRules.addListener((javafx.collections.ListChangeListener<UrlAllowlistPolicy.Rule>) change ->
-                summary.setText(UrlAllowlistPolicy.describeRules(draftRules)));
+        draftRules.addListener((javafx.collections.ListChangeListener<UrlAllowlistPolicy.Rule>) change -> {
+            summary.setText(UrlAllowlistPolicy.describeRules(draftRules));
+            rebuild.run();
+        });
 
         ScrollPane rulesScroll = new ScrollPane(ruleList);
         rulesScroll.setFitToWidth(true);
-        rulesScroll.setMaxHeight(230);
-        rulesScroll.setStyle("-fx-background-color: transparent; -fx-background: transparent; -fx-border-color: transparent;");
+        rulesScroll.setMaxHeight(220);
+        rulesScroll.getStyleClass().add("edge-to-edge");
 
         HBox inputRow = new HBox(8, input, addButton);
         inputRow.setAlignment(Pos.CENTER_LEFT);
 
-        // ── Bug 3 fix: build a fully themed custom Stage ─────────────────────
-        // Using a Stage + Scene with the app stylesheet gives the same dark look
-        // as every other page, instead of the OS-native Dialog which ignores CSS.
         Stage dlg = new Stage();
         dlg.initOwner(Ui.windowOf(this));
-        dlg.initModality(javafx.stage.Modality.WINDOW_MODAL);
-        dlg.setTitle("Website restrictions \u2014 " + room.name());
+        dlg.initModality(Modality.WINDOW_MODAL);
+        dlg.setTitle(AppInfo.NAME + " \u2014 Website Restrictions: " + room.name());
         dlg.setResizable(true);
 
-        // ── Dialog header ────────────────────────────────────────────────────
-        Label dlgTitle = new Label("\uD83C\uDF10 Website Allowlist Settings");
-        dlgTitle.setStyle("-fx-font-size: 18px; -fx-font-weight: bold; -fx-text-fill: #f8fafc;");
+        StackPane headerIcon = new StackPane(Icons.of(Icons.GLOBE, 18, "icon-accent"));
+        headerIcon.getStyleClass().addAll("dialog-icon", "dialog-icon-accent");
+        Label dlgTitle = new Label("Website Allowlist Settings");
+        dlgTitle.getStyleClass().add("dialog-title");
         Label dlgSub = new Label("Control which websites students may open during this exam.");
-        dlgSub.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 13px;");
-        VBox dlgHeader = new VBox(4, dlgTitle, dlgSub);
-        dlgHeader.setPadding(new javafx.geometry.Insets(20, 24, 12, 24));
-        dlgHeader.setStyle("-fx-background-color: #0e1629; -fx-border-color: rgba(255,255,255,0.08); -fx-border-width: 0 0 1 0;");
+        dlgSub.getStyleClass().add("dialog-message");
+        HBox dlgHeader = new HBox(12, headerIcon, new VBox(2, dlgTitle, dlgSub));
+        dlgHeader.setAlignment(Pos.CENTER_LEFT);
+        dlgHeader.getStyleClass().add("modal-header");
 
-        // ── Content area ─────────────────────────────────────────────────────
         VBox content = new VBox(12,
                 enabled,
                 new Separator(),
@@ -322,18 +417,18 @@ public class RoomView extends AppShell {
                 new Separator(),
                 enforceHttps,
                 blockInternal);
-        content.setPadding(new javafx.geometry.Insets(16, 24, 16, 24));
-        content.setStyle("-fx-background-color: #12192d;");
+        content.getStyleClass().addAll("modal-body", "url-policy-dialog");
 
         ScrollPane contentScroll = new ScrollPane(content);
         contentScroll.setFitToWidth(true);
-        contentScroll.setStyle("-fx-background-color: transparent; -fx-background: #12192d;");
+        contentScroll.getStyleClass().add("edge-to-edge");
+        VBox.setVgrow(contentScroll, Priority.ALWAYS);
 
-        // ── Footer with Save / Cancel ─────────────────────────────────────────
         final boolean[] saved = {false};
 
         Button cancelBtn = new Button("Cancel");
         cancelBtn.getStyleClass().add("quiet");
+        Motion.press(cancelBtn);
         cancelBtn.setOnAction(e -> dlg.close());
 
         Button saveBtn = Ui.primaryButton("Save settings", Icons.CHECK);
@@ -350,20 +445,16 @@ public class RoomView extends AppShell {
 
         HBox footer = new HBox(10, Ui.spacer(), cancelBtn, saveBtn);
         footer.setAlignment(Pos.CENTER_RIGHT);
-        footer.setPadding(new javafx.geometry.Insets(14, 24, 14, 24));
-        footer.setStyle("-fx-background-color: #0e1629; -fx-border-color: rgba(255,255,255,0.08); -fx-border-width: 1 0 0 0;");
+        footer.getStyleClass().add("modal-footer");
 
         VBox root = new VBox(dlgHeader, contentScroll, footer);
-        VBox.setVgrow(contentScroll, Priority.ALWAYS);
-        root.setStyle("-fx-background-color: #12192d;");
+        root.getStyleClass().add("app-canvas");
 
-        // Apply the app's own stylesheet so CSS classes (field-label, cred-note, chip, etc.) work
-        javafx.scene.Scene scene = new javafx.scene.Scene(root, 620, 600);
-        scene.getStylesheets().addAll(getScene() != null ? getScene().getStylesheets() : java.util.List.of());
+        Scene scene = new Scene(root, 620, 610);
+        Theme.styleWindow(dlg, scene);
         dlg.setScene(scene);
         dlg.showAndWait();
 
-        // ── Persist if teacher clicked Save ──────────────────────────────────
         if (saved[0]) {
             UrlAllowlistPolicy policy = new UrlAllowlistPolicy(
                     enabled.isSelected(),
@@ -373,19 +464,18 @@ public class RoomView extends AppShell {
             );
             RoomUrlPolicyService.savePolicy(room, policy);
             monitorPanel.refreshAllowedApps();
+            updateWebPolicyButtonLabel();
             Ui.toast(this, enabled.isSelected()
                     ? "Website allowlist saved \u2014 " + draftRules.size()
-                    + (draftRules.size() == 1 ? " site rule active" : " site rules active")
+                            + (draftRules.size() == 1 ? " site rule active" : " site rules active")
                     : "Website allowlist saved (currently off)", true);
         }
     }
 
-    /** One removable row per rule: kind chip, friendly address, description, remove button. */
-    private static java.util.List<Node> buildRuleRows(ObservableList<UrlAllowlistPolicy.Rule> rules) {
-        java.util.List<Node> rows = new ArrayList<>();
+    private static List<Node> buildRuleRows(ObservableList<UrlAllowlistPolicy.Rule> rules) {
+        List<Node> rows = new ArrayList<>();
         if (rules.isEmpty()) {
-            Label empty = new Label("No websites allowed yet. With enforcement on, students "
-                    + "cannot open any website.");
+            Label empty = new Label("No websites allowed yet. With enforcement on, students cannot open any website.");
             empty.getStyleClass().add("cred-note");
             empty.setWrapText(true);
             rows.add(empty);
@@ -396,7 +486,7 @@ public class RoomView extends AppShell {
             int index = i;
 
             Label kind = new Label(ruleKindLabel(rule));
-            kind.getStyleClass().add("chip");
+            kind.getStyleClass().addAll("chip", "chip-accent");
 
             Label address = new Label(friendlyRule(rule));
             address.getStyleClass().add("cell-title");
@@ -414,7 +504,7 @@ public class RoomView extends AppShell {
 
             HBox row = new HBox(10, kind, text, remove);
             row.setAlignment(Pos.CENTER_LEFT);
-            row.getStyleClass().add("app-row");
+            row.getStyleClass().add("roster-row");
             rows.add(row);
         }
         return rows;
@@ -455,6 +545,7 @@ public class RoomView extends AppShell {
         errorLabel.setText(message);
         errorLabel.setVisible(true);
         errorLabel.setManaged(true);
+        Motion.shake(errorLabel);
     }
 
     private void applyFilter(String text) {
@@ -469,19 +560,18 @@ public class RoomView extends AppShell {
             List<AppEntry> loaded = rooms.listApps(room);
             apps.setAll(loaded);
             subtitle.setText(switch (loaded.size()) {
-                case 0 -> "No apps allowed yet";
-                case 1 -> "1 app allowed in this room";
-                default -> loaded.size() + " apps allowed in this room";
+                case 0 -> "No apps allowed yet  \u00b7  Live Monitor active";
+                case 1 -> "1 app allowed in this room  \u00b7  Live Monitor active";
+                default -> loaded.size() + " apps allowed in this room  \u00b7  Live Monitor active";
             });
             boolean isEmpty = loaded.isEmpty();
-            body.getChildren().setAll(isEmpty ? emptyArea : listArea);
-            search.setVisible(!isEmpty);
-            search.setManaged(!isEmpty);
+            appsTabRoot.getChildren().setAll(isEmpty ? emptyArea : listArea);
+            workspaceTabs.setBadge(1, String.valueOf(loaded.size()), false);
             monitorPanel.refreshAllowedApps();
         } catch (RuntimeException ex) {
             System.err.println("[RoomView] Failed to refresh apps: " + ex.getMessage());
             if (apps.isEmpty()) {
-                body.getChildren().setAll(emptyArea);
+                appsTabRoot.getChildren().setAll(emptyArea);
             }
         }
     }
@@ -527,10 +617,10 @@ public class RoomView extends AppShell {
         if (chosen.isEmpty()) {
             return;
         }
-        String what = chosen.size() == 1 ? "“" + chosen.getFirst().name() + "”" : chosen.size() + " apps";
+        String what = chosen.size() == 1 ? "\u201c" + chosen.getFirst().name() + "\u201d" : chosen.size() + " apps";
         if (!Ui.confirmDestructive(this, "Remove " + what + " from this room?",
-                "Students will no longer be able to use " + what + " in “" + room.name()
-                        + "”. The app stays installed on this PC.",
+                "Students will no longer be able to use " + what + " in \u201c" + room.name()
+                        + "\u201d. The app stays installed on this PC.",
                 chosen.size() == 1 ? "Remove app" : "Remove apps")) {
             return;
         }
@@ -580,8 +670,11 @@ public class RoomView extends AppShell {
             ScreenShareSessionStore.publish(room.id(), lanIp, screenServer.getPort());
 
             shareScreenBtn.setText("Stop Sharing");
+            shareScreenBtn.setGraphic(Icons.of(Icons.MONITOR, 15, "icon-danger"));
             shareScreenBtn.getStyleClass().remove("primary");
-            shareScreenBtn.getStyleClass().add("danger");
+            if (!shareScreenBtn.getStyleClass().contains("danger")) {
+                shareScreenBtn.getStyleClass().add("danger");
+            }
             Ui.toast(this, "Screen sharing started on " + lanIp + ":" + screenServer.getPort(), true);
         } catch (Exception ex) {
             stopScreenShare();
@@ -601,22 +694,26 @@ public class RoomView extends AppShell {
         }
         if (shareScreenBtn != null) {
             shareScreenBtn.setText("Share Screen");
+            shareScreenBtn.setGraphic(Icons.of(Icons.MONITOR, 15, "icon-on-accent"));
             shareScreenBtn.getStyleClass().remove("danger");
-            shareScreenBtn.getStyleClass().add("primary");
+            if (!shareScreenBtn.getStyleClass().contains("primary")) {
+                shareScreenBtn.getStyleClass().add("primary");
+            }
         }
     }
 
     private void updateAllowExitButtonState(boolean allowed) {
+        allowExitBtn.getStyleClass().removeAll("quiet", "danger", "primary", "success-soft", "sm");
         if (allowed) {
-            allowExitBtn.setText("Exit Allowed (Students Can Leave)");
-            allowExitBtn.setGraphic(Icons.of(Icons.CHECK, 16));
-            allowExitBtn.getStyleClass().removeAll("quiet", "danger", "primary");
-            allowExitBtn.setStyle("-fx-background-color: rgba(34, 197, 94, 0.2); -fx-text-fill: #4ade80; -fx-border-color: rgba(34, 197, 94, 0.4); -fx-border-radius: 8; -fx-background-radius: 8; -fx-font-weight: bold;");
+            allowExitBtn.setText("Exit Allowed");
+            allowExitBtn.setTooltip(new Tooltip("Students are permitted to leave and close the exam workspace"));
+            allowExitBtn.setGraphic(Icons.of(Icons.UNLOCK, 14));
+            allowExitBtn.getStyleClass().addAll("success-soft", "sm");
         } else {
-            allowExitBtn.setText("Exit Locked (Students Trapped)");
-            allowExitBtn.setGraphic(Icons.of(Icons.LOCK, 16));
-            allowExitBtn.getStyleClass().removeAll("quiet", "danger", "primary");
-            allowExitBtn.setStyle("-fx-background-color: rgba(239, 68, 68, 0.2); -fx-text-fill: #f87171; -fx-border-color: rgba(239, 68, 68, 0.4); -fx-border-radius: 8; -fx-background-radius: 8; -fx-font-weight: bold;");
+            allowExitBtn.setText("Exit Locked");
+            allowExitBtn.setTooltip(new Tooltip("Fullscreen lockdown active — students cannot exit until you unlock"));
+            allowExitBtn.setGraphic(Icons.of(Icons.LOCK, 14));
+            allowExitBtn.getStyleClass().addAll("danger", "sm");
         }
     }
 
@@ -633,7 +730,7 @@ public class RoomView extends AppShell {
     }
 
     private final class AppRow extends ListCell<AppEntry> {
-        private final AppGlyph glyph = new AppGlyph(36);
+        private final AppGlyph glyph = new AppGlyph(34);
         private final Label name = new Label();
         private final Label target = new Label();
         private final Label kind = new Label();

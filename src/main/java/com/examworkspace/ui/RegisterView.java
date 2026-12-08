@@ -45,7 +45,7 @@ public class RegisterView extends HBox {
 
         Hyperlink back = new Hyperlink("Sign in");
         back.setOnAction(e -> app.showLogin());
-        HBox footer = new HBox(2, new Label("Already registered?"), back);
+        HBox footer = new HBox(4, new Label("Already registered?"), back);
         footer.setAlignment(Pos.CENTER);
         footer.getStyleClass().add("form-footer");
 
@@ -69,9 +69,9 @@ public class RegisterView extends HBox {
             });
         });
 
-        VBox form = new VBox(18,
-                new VBox(6, kicker, title, subtitle),
-                new VBox(14,
+        VBox form = new VBox(15,
+                new VBox(5, kicker, title, subtitle),
+                new VBox(11,
                         Ui.field("Full name", fullName),
                         Ui.field("Username", username),
                         Ui.field("Password", password),
@@ -79,7 +79,7 @@ public class RegisterView extends HBox {
                 banner,
                 create,
                 footer);
-        AuthLayout.fill(this, form);
+        AuthLayout.fill(this, form, AuthLayout.Role.TEACHER);
         Platform.runLater(fullName::requestFocus);
     }
 }

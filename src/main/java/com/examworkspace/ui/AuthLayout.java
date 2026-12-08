@@ -1,57 +1,89 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import javafx.geometry.Pos;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 
-/** Split screen used by sign in and sign up: a brand panel on the left, the form on the right. */
+/**
+ * Role-aware split layout shared by Teacher and Student authentication screens:
+ * branded Keystone hero panel on the left, scroll-safe form card and theme toggle on the right.
+ */
 final class AuthLayout {
+
+    enum Role {
+        TEACHER, STUDENT
+    }
 
     private AuthLayout() {
     }
 
     static void fill(HBox root, VBox form) {
+        fill(root, form, Role.TEACHER);
+    }
+
+    static void fill(HBox root, VBox form, Role role) {
         root.getStyleClass().add("auth-root");
         form.getStyleClass().add("auth-card");
         root.setSpacing(20);
-        form.setMaxWidth(400);
+        form.setMaxWidth(420);
+        form.setPrefWidth(410);
         form.setMaxHeight(Region.USE_PREF_SIZE);
 
-        StackPane formArea = new StackPane(form);
-        formArea.getStyleClass().add("auth-form-area");
-        HBox.setHgrow(formArea, Priority.ALWAYS);
+        Button themeToggle = Ui.themeToggleButton(true);
+        HBox topBar = new HBox(Ui.spacer(), themeToggle);
+        topBar.setAlignment(Pos.CENTER_RIGHT);
 
-        root.getChildren().setAll(hero(), formArea);
+        StackPane cardHolder = new StackPane(form);
+        cardHolder.setAlignment(Pos.CENTER);
+        cardHolder.getStyleClass().add("auth-form-area");
+
+        ScrollPane formScroll = new ScrollPane(cardHolder);
+        formScroll.setFitToWidth(true);
+        formScroll.setFitToHeight(true);
+        formScroll.getStyleClass().add("edge-to-edge");
+        VBox.setVgrow(formScroll, Priority.ALWAYS);
+
+        VBox rightColumn = new VBox(8, topBar, formScroll);
+        HBox.setHgrow(rightColumn, Priority.ALWAYS);
+
+        root.getChildren().setAll(hero(role), rightColumn);
+        Motion.modalEnter(form);
     }
 
-    private static VBox hero() {
-        StackPane mark = new StackPane(Icons.of(Icons.LOGO, 22, "icon-on-accent"));
-        mark.getStyleClass().add("brand-mark");
-        Label name = new Label("Exam Workspace");
-        name.getStyleClass().add("brand-title");
-        Label role = new Label("Teacher console");
-        role.getStyleClass().add("brand-subtitle");
-        HBox brand = new HBox(12, mark, new VBox(1, name, role));
-        brand.setAlignment(Pos.CENTER_LEFT);
+    private static VBox hero(Role role) {
+        boolean student = role == Role.STUDENT;
+        HBox brand = BrandMark.lockup(38, student ? "STUDENT WORKSPACE" : "TEACHER CONSOLE");
 
-        Label headline = new Label("Set up the apps\nfor every exam.");
+        Label headline = new Label(student
+                ? "Focused, distraction-free\nexam sessions."
+                : "Configure secure rooms\nfor every exam.");
         headline.getStyleClass().add("hero-headline");
-        Label blurb = new Label(
-                "Create a room, give it a schedule, then choose exactly which programs on this computer students may open.");
+
+        Label blurb = new Label(student
+                ? "Join your instructor's scheduled exam room, launch approved applications, and write directly in the built-in answer sheet."
+                : "Schedule assessment rooms, choose permitted applications and websites, and monitor live student integrity in real time.");
         blurb.getStyleClass().add("hero-blurb");
         blurb.setWrapText(true);
-        blurb.setMaxWidth(320);
+        blurb.setMaxWidth(315);
 
-        VBox features = new VBox(15,
-                feature(Icons.ROOM, "Exam rooms", "One room per exam, renamed or removed any time."),
-                feature(Icons.MONITOR, "Apps from this PC", "Pick from everything installed on this computer."),
-                feature(Icons.LOCK, "Private to you", "Each teacher only ever sees their own rooms."));
+        VBox features = student
+                ? new VBox(14,
+                        feature(Icons.LOCK, "Verified room entry", "Join using your student account or roll number and room password."),
+                        feature(Icons.APPS, "Approved apps & sites", "Launch permitted programs and browse only teacher-approved URLs."),
+                        feature(Icons.EDIT_DOC, "Built-in answer sheet", "Auto-saves locally and submits a formatted Word document directly."))
+                : new VBox(14,
+                        feature(Icons.ROOM, "Exam rooms & schedules", "Create, schedule, and manage private rooms per assessment."),
+                        feature(Icons.SHIELD, "Real-time monitoring", "Detect unauthorized apps or websites with automatic screenshots and locks."),
+                        feature(Icons.MONITOR, "Broadcast & submissions", "Share your screen over LAN and download student submissions in one ZIP."));
 
-        Label footnote = new Label("Everything stays on this computer.");
+        Label footnote = new Label(AppInfo.NAME + "  \u00b7  " + AppInfo.TAGLINE);
         footnote.getStyleClass().add("hero-footnote");
 
         Region topGap = new Region();
@@ -66,7 +98,7 @@ final class AuthLayout {
     }
 
     private static HBox feature(String svgPath, String title, String description) {
-        StackPane tile = new StackPane(Icons.of(svgPath, 17, "icon-on-hero"));
+        StackPane tile = new StackPane(Icons.of(svgPath, 16, "icon-accent"));
         tile.getStyleClass().add("hero-feature-icon");
 
         Label heading = new Label(title);
@@ -76,7 +108,7 @@ final class AuthLayout {
         body.setWrapText(true);
 
         VBox text = new VBox(2, heading, body);
-        text.setMaxWidth(250);
+        text.setMaxWidth(260);
         HBox row = new HBox(12, tile, text);
         row.setAlignment(Pos.TOP_LEFT);
         return row;

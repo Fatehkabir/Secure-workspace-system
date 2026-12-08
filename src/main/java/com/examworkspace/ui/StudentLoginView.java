@@ -20,7 +20,7 @@ public class StudentLoginView extends HBox {
     public StudentLoginView(ExamWorkspaceApp app) {
         getStyleClass().add("auth-root");
 
-        Label kicker = new Label("STUDENT");
+        Label kicker = new Label("STUDENT WORKSPACE");
         kicker.getStyleClass().add("dash-kicker");
         Label title = new Label("Sign in");
         title.getStyleClass().add("form-title");
@@ -43,11 +43,11 @@ public class StudentLoginView extends HBox {
 
         Hyperlink register = new Hyperlink("Create one");
         register.setOnAction(e -> app.showStudentRegister());
-        HBox footer = new HBox(2, new Label("No account yet?"), register);
+        HBox footer = new HBox(4, new Label("No account yet?"), register);
         footer.setAlignment(Pos.CENTER);
         footer.getStyleClass().add("form-footer");
 
-        Hyperlink back = new Hyperlink("Back");
+        Hyperlink back = new Hyperlink("Back to student options");
         back.setOnAction(e -> app.showStudentEntry());
         HBox backRow = new HBox(back);
         backRow.setAlignment(Pos.CENTER);
@@ -70,14 +70,13 @@ public class StudentLoginView extends HBox {
             });
         });
 
-        VBox form = new VBox(18,
-                new VBox(6, kicker, title, subtitle),
-                new VBox(14, Ui.field("Username", username), Ui.field("Password", password)),
+        VBox form = new VBox(15,
+                new VBox(5, kicker, title, subtitle),
+                new VBox(12, Ui.field("Username", username), Ui.field("Password", password)),
                 banner,
                 signIn,
-                footer,
-                backRow);
-        AuthLayout.fill(this, form);
+                new VBox(6, footer, backRow));
+        AuthLayout.fill(this, form, AuthLayout.Role.STUDENT);
         Platform.runLater(username::requestFocus);
     }
 }

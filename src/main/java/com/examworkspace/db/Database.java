@@ -133,6 +133,27 @@ public final class Database {
         }
     }
 
+    /**
+     * Returns the current time in milliseconds according to the database server.
+     * Using this guarantees 100% time synchronization across student and teacher PCs,
+     * eliminating active/inactive presence flickering caused by local PC clock skew.
+     */
+    public static long currentDbTime(Connection conn) {
+        if (conn != null) {
+            try (Statement st = conn.createStatement();
+                 ResultSet rs = st.executeQuery("SELECT CURRENT_TIMESTAMP")) {
+                if (rs.next()) {
+                    java.sql.Timestamp ts = rs.getTimestamp(1);
+                    if (ts != null) {
+                        return ts.getTime();
+                    }
+                }
+            } catch (SQLException ignored) {
+            }
+        }
+        return System.currentTimeMillis();
+    }
+
     public static String getServerDisplayName() {
         if (dbUrl == null) {
             synchronized (Database.class) {

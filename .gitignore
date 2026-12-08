@@ -2,3 +2,8 @@ target/
 *.iml
 .idea/
 .vscode/
+query
+exam-workspace-screenshot.png
+*.log
+.DS_Store
+Thumbs.db

@@ -330,6 +330,9 @@ public final class BrowserUrlAgent {
                             $score = $score + 10
                         }
 
+                        if ($v -match 'chrome-extension://|edge-extension://|gemini[.]google[.]com|copilot[.]microsoft[.]com|chatgpt[.]com|claude[.]ai|perplexity[.]ai') {
+                            $score = $score + 50
+                        }
                         if ($v -match '^[a-z][a-z0-9+.-]*://') { $score = $score + 4 }
                         if ($v.StartsWith('www.')) { $score = $score + 2 }
                         if ($v.Contains('.') -and -not $v.Contains(' ')) { $score = $score + 2 }

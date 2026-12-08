@@ -1,5 +1,6 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.apps.InstalledAppScanner;
 import com.examworkspace.model.AppEntry;
 import java.util.HashMap;
@@ -41,8 +42,11 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
     private final Map<AppEntry, BooleanProperty> checked = new HashMap<>();
 
     private final Label status = new Label();
+    private final Label emptyPlaceholder = new Label("No installed app matches your search.");
     private final ProgressIndicator spinner = new ProgressIndicator();
-    private final Button rescan = Ui.iconButton(Icons.REFRESH, "Scan this PC again");
+    private final VBox loadingOverlay;
+    private final Region rescanIcon = Icons.of(Icons.REFRESH, 15);
+    private final Button rescan = new Button();
     private final Button selectAll = new Button("Select all");
     private final Button clear = new Button("Clear");
     private final ListView<AppEntry> list = new ListView<>(visible);
@@ -51,7 +55,7 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
     AppPickerDialog(Set<String> alreadyInRoomLowercase) {
         this.alreadyInRoom = alreadyInRoomLowercase;
 
-        setTitle("Add apps from this PC");
+        setTitle(AppInfo.NAME + " \u2014 Add apps from this PC");
         setResizable(true);
 
         DialogPane pane = getDialogPane();
@@ -60,14 +64,13 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
 
         Label heading = new Label("Add apps from this PC");
         heading.getStyleClass().add("dialog-title");
-        Label blurb = new Label("Tick the programs students may open during the exam. "
-                + "This list comes from the apps installed on this computer.");
+        Label blurb = new Label("Select the installed programs students may launch during this exam.");
         blurb.getStyleClass().add("dialog-message");
         blurb.setWrapText(true);
-        blurb.setMaxWidth(470);
+        blurb.setMaxWidth(490);
         blurb.setMinHeight(Region.USE_PREF_SIZE);
 
-        TextField search = Ui.searchField("Search installed apps");
+        TextField search = Ui.searchField("Search installed apps...");
         HBox.setHgrow(search, Priority.ALWAYS);
         search.textProperty().addListener((obs, old, text) -> {
             String query = text == null ? "" : text.strip().toLowerCase(Locale.ROOT);
@@ -75,26 +78,45 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
             updateStatus();
         });
 
-        selectAll.getStyleClass().addAll("ghost", "sm");
+        selectAll.getStyleClass().addAll("quiet", "sm");
+        Motion.press(selectAll);
         selectAll.setOnAction(e -> visible.forEach(app -> checkedProperty(app).set(true)));
-        clear.getStyleClass().addAll("ghost", "sm");
+
+        clear.getStyleClass().addAll("quiet", "sm");
+        Motion.press(clear);
         clear.setOnAction(e -> checked.values().forEach(property -> property.set(false)));
+
+        rescan.setGraphic(rescanIcon);
+        rescan.getStyleClass().add("icon-button");
+        rescan.setTooltip(new javafx.scene.control.Tooltip("Scan this PC again"));
+        rescan.setFocusTraversable(false);
+        Motion.press(rescan);
         rescan.setOnAction(e -> load(true));
+
         HBox toolbar = new HBox(8, search, selectAll, clear, rescan);
         toolbar.setAlignment(Pos.CENTER_LEFT);
 
+        emptyPlaceholder.getStyleClass().add("panel-subtitle");
         list.setCellFactory(view -> new PickerCell());
         list.getStyleClass().add("app-list");
-        list.setPlaceholder(new Label("No installed app matches your search."));
+        list.setPlaceholder(emptyPlaceholder);
 
-        spinner.setMaxSize(42, 42);
-        StackPane listArea = new StackPane(list, spinner);
+        spinner.setMaxSize(34, 34);
+        Label scanLabel = new Label("Scanning applications installed on this PC\u2026");
+        scanLabel.getStyleClass().add("panel-subtitle");
+        loadingOverlay = new VBox(10, spinner, scanLabel);
+        loadingOverlay.setAlignment(Pos.CENTER);
+        loadingOverlay.setVisible(false);
+
+        StackPane listArea = new StackPane(list, loadingOverlay);
+        listArea.setMinHeight(240);
+        listArea.setPrefHeight(310);
         VBox.setVgrow(listArea, Priority.ALWAYS);
 
         status.getStyleClass().add("picker-status");
-        VBox content = new VBox(14, new VBox(6, heading, blurb), toolbar, listArea, status);
+        VBox content = new VBox(12, new VBox(4, heading, blurb), toolbar, listArea, status);
         content.getStyleClass().add("dialog-content");
-        content.setPrefSize(560, 540);
+        content.setPrefSize(560, 440);
         pane.setContent(content);
 
         ButtonType add = new ButtonType("Add selected", ButtonBar.ButtonData.OK_DONE);
@@ -102,6 +124,7 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
         addButton = (Button) pane.lookupButton(add);
         addButton.getStyleClass().add("primary");
         addButton.setDisable(true);
+        Motion.press(addButton);
 
         setResultConverter(button -> button == add
                 ? allApps.stream().filter(app -> checkedProperty(app).get()).toList()
@@ -123,14 +146,19 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
             show(cachedApps);
             return;
         }
-        spinner.setVisible(true);
+        // Hide empty-list placeholder while scanning so spinner & text never overlap
+        list.setPlaceholder(new Label(""));
+        loadingOverlay.setVisible(true);
+        Motion.setSpinning(rescanIcon, true);
         setControlsDisabled(true);
-        status.setText("Scanning the apps installed on this PC\u2026");
+        status.setText("Scanning installed programs\u2026");
         Ui.runAsync(InstalledAppScanner::scan, scanned -> {
             cachedApps = scanned;
             show(scanned);
         }, error -> {
-            spinner.setVisible(false);
+            loadingOverlay.setVisible(false);
+            Motion.setSpinning(rescanIcon, false);
+            list.setPlaceholder(emptyPlaceholder);
             setControlsDisabled(false);
             rescan.setDisable(false);
             status.setText("Could not list installed apps: " + error.getMessage());
@@ -138,7 +166,9 @@ class AppPickerDialog extends Dialog<List<AppEntry>> {
     }
 
     private void show(List<AppEntry> scanned) {
-        spinner.setVisible(false);
+        loadingOverlay.setVisible(false);
+        Motion.setSpinning(rescanIcon, false);
+        list.setPlaceholder(emptyPlaceholder);
         setControlsDisabled(false);
         checked.clear();
         allApps.setAll(scanned.stream()

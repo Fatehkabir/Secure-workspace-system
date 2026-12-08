@@ -1,5 +1,7 @@
 module com.examworkspace {
     requires javafx.controls;
+    requires org.fxmisc.richtext;
+    requires org.fxmisc.flowless;
     requires java.sql;
     requires java.naming;
     requires java.net.http;

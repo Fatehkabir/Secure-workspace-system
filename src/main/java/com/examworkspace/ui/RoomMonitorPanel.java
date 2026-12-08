@@ -1,40 +1,16 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.alerts.RoomLookup;
 import com.examworkspace.browser.UrlAllowlistPolicy;
 import com.examworkspace.model.Room;
+import com.examworkspace.model.RoomMember;
 import com.examworkspace.monitor.AllowedApp;
 import com.examworkspace.monitor.LockStore;
 import com.examworkspace.monitor.ViolationStore;
 import com.examworkspace.room.RoomService;
 import com.examworkspace.room.RoomUrlPolicyService;
-import com.examworkspace.model.RoomMember;
-import javafx.application.Platform;
-import javafx.beans.property.SimpleObjectProperty;
-import javafx.beans.property.SimpleStringProperty;
-import javafx.collections.FXCollections;
-import javafx.collections.ObservableList;
-import javafx.collections.ObservableMap;
-import javafx.collections.transformation.FilteredList;
-import javafx.geometry.Insets;
-import javafx.geometry.Pos;
-import javafx.scene.control.Button;
-import javafx.scene.control.Label;
-import javafx.scene.control.TableCell;
-import javafx.scene.control.TableColumn;
-import javafx.scene.control.TableRow;
-import javafx.scene.control.TableView;
-import javafx.scene.control.TextField;
-import javafx.scene.control.Tooltip;
-import javafx.scene.image.Image;
-import javafx.scene.image.ImageView;
-import javafx.scene.layout.HBox;
-import javafx.scene.layout.Priority;
-import javafx.scene.layout.StackPane;
-import javafx.scene.layout.VBox;
-import javafx.stage.Modality;
-import javafx.stage.Stage;
-
+import com.examworkspace.submission.SubmissionService;
 import java.awt.Toolkit;
 import java.io.ByteArrayInputStream;
 import java.time.Instant;
@@ -52,10 +28,43 @@ import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import javafx.application.Platform;
+import javafx.beans.property.IntegerProperty;
+import javafx.beans.property.SimpleIntegerProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.beans.property.SimpleStringProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
+import javafx.collections.ObservableMap;
+import javafx.collections.transformation.FilteredList;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Node;
+import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.ScrollPane;
+import javafx.scene.control.TableCell;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.control.TextArea;
+import javafx.scene.control.TextField;
+import javafx.scene.control.Tooltip;
+import javafx.scene.image.Image;
+import javafx.scene.image.ImageView;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.StackPane;
+import javafx.scene.layout.VBox;
+import javafx.stage.FileChooser;
+import javafx.stage.Modality;
+import javafx.stage.Stage;
 
 /**
- * The "Live Monitor" tab inside a room: displays realtime student activity,
- * active locks, violation history, and screenshots with quick-unlock capabilities.
+ * Live Monitor panel inside a room workspace: displays realtime KPIs, active student locks,
+ * violation history & evidence screenshots, and exposes the dedicated Roster & Submissions pane
+ * for the RoomView workspace tabs.
  */
 public class RoomMonitorPanel extends VBox {
 
@@ -69,21 +78,30 @@ public class RoomMonitorPanel extends VBox {
     private final FilteredList<AlertRow> filteredRows = new FilteredList<>(allRows, r -> true);
     private final ObservableMap<String, LockStore.LockedStudent> activeLocks = FXCollections.observableHashMap();
 
+    private final IntegerProperty lockedCount = new SimpleIntegerProperty(0);
+    private final IntegerProperty violationCount = new SimpleIntegerProperty(0);
+    private final IntegerProperty activeStudentCount = new SimpleIntegerProperty(0);
+    private final IntegerProperty submissionCount = new SimpleIntegerProperty(0);
+
     private final Label allowedLabel = new Label();
-    private final Label bannerLabel = new Label("\u2705 No violations yet \u2014 waiting for students.");
-    private final VBox bannerBox = new VBox(bannerLabel);
+    private final Label bannerLabel = new Label("No violations recorded yet \u2014 monitoring active.");
+    private final HBox bannerBox = new HBox(9);
 
     private final Label statViolations = new Label("0");
     private final Label statLocked = new Label("0");
-    private final Label statWebsites = new Label("None");
+    private final Label statWebsites = new Label("Open");
     private final Label statActiveStudents = new Label("0");
     private final Label statInactiveStudents = new Label("0");
 
-    private final VBox rosterSection = new VBox(8);
-    private final Label rosterHeading = new Label();
-    private final HBox rosterCardsBox = new HBox(12);
+    private final VBox rosterSection = new VBox(10);
+    private final Label rosterHeading = new Label("Student Roster & Live Activity");
 
-    private final TextField searchField = Ui.searchField("Filter violations by student or app/website...");
+    private final VBox submissionsSection = new VBox(10);
+    private final Label submissionsHeading = new Label("Exam Submissions");
+    private final ScrollPane rosterAndSubmissionsPane;
+
+    private final TextField searchField = Ui.searchField("Filter violations by student, app, or website...");
+    private final TableView<AlertRow> table = new TableView<>(filteredRows);
 
     private ScheduledExecutorService poller;
     private long lastSeenId = 0;
@@ -91,6 +109,7 @@ public class RoomMonitorPanel extends VBox {
     private Consumer<String> notifier = message -> { };
 
     private final ObservableList<String> lockedNames = FXCollections.observableArrayList();
+    private List<SubmissionService.SubmissionRecord> lastSubmissions = null;
     private final VBox lockedSection = new VBox(8);
     private final Label lockedHeading = new Label();
 
@@ -137,75 +156,136 @@ public class RoomMonitorPanel extends VBox {
     public RoomMonitorPanel(Room room) {
         this.room = room;
         getStyleClass().add("room-monitor-panel");
-        setSpacing(14);
-        setPadding(new Insets(4, 0, 0, 0));
+        setSpacing(12);
+        setPadding(new Insets(2, 0, 0, 0));
 
-        // Top Status Cards Bar
-        HBox statsBar = buildStatsBar();
-
-        Label liveLabel = new Label("Live Monitoring \u2014 student foreground activity and browser URLs are checked in realtime. "
-                + "If an unapproved app or unallowed website is opened, the student's screen is captured and locked immediately. "
-                + "You can unlock any student with one click below or give them their 6-character unlock code.");
-        liveLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 12.5px;");
-        liveLabel.setWrapText(true);
+        // Responsive KPI Metric Cards
+        FlowPane statsBar = buildStatsBar();
 
         allowedLabel.setWrapText(true);
-        allowedLabel.setStyle("-fx-text-fill: #cbd5e1; -fx-font-size: 12px;");
+        allowedLabel.getStyleClass().add("cred-note");
         refreshAllowedApps();
 
-        // Locked Students Alert Section
-        lockedHeading.setStyle("-fx-font-weight: bold; -fx-font-size: 13.5px; -fx-text-fill: #fca5a5;");
-        lockedSection.setPadding(new Insets(12, 16, 12, 16));
-        lockedSection.setStyle("-fx-background-color: rgba(185, 28, 28, 0.2); -fx-border-color: rgba(239, 68, 68, 0.45); "
-                + "-fx-border-radius: 10; -fx-background-radius: 10;");
+        // Priority Locked Students Alert Section
+        lockedHeading.getStyleClass().add("locked-alert-heading");
+        lockedSection.getStyleClass().add("locked-alert-card");
         lockedSection.setVisible(false);
         lockedSection.setManaged(false);
         renderLocked(List.of());
 
-        // Banner Box
-        bannerLabel.setStyle("-fx-text-fill: #86efac; -fx-font-weight: bold; -fx-font-size: 13px;");
-        bannerBox.setPadding(new Insets(12, 16, 12, 16));
-        bannerBox.setStyle("-fx-background-color: rgba(22, 101, 52, 0.25); -fx-border-color: rgba(34, 197, 94, 0.35); "
-                + "-fx-background-radius: 8; -fx-border-radius: 8;");
+        // Live Status Banner
+        bannerBox.setAlignment(Pos.CENTER_LEFT);
+        bannerBox.getChildren().setAll(Icons.of(Icons.CHECK, 15, "icon-success"), bannerLabel);
+        bannerBox.getStyleClass().add("monitor-banner-ok");
 
-        // Filter / Search Bar
+        // Search & Table Header Bar
         searchField.textProperty().addListener((obs, old, text) -> applyFilter(text));
-        HBox filterBar = new HBox(12, searchField);
+        searchField.setPrefWidth(290);
+        Label tableTitle = new Label("Realtime Violation & Evidence Log");
+        tableTitle.getStyleClass().add("section-heading");
+        HBox filterBar = new HBox(12, tableTitle, Ui.spacer(), searchField);
         filterBar.setAlignment(Pos.CENTER_LEFT);
 
-        // Violations Table
-        TableColumn<AlertRow, String> studentCol = col("Student", AlertRow::getStudent, 180, "cell-strong");
-        TableColumn<AlertRow, String> appCol     = col("App / Website", AlertRow::getApp, 250, "cell-accent");
+        configureTable();
+        VBox.setVgrow(table, Priority.ALWAYS);
+
+        // Roster & Submissions dedicated tab pane
+        rosterHeading.getStyleClass().add("panel-title");
+        submissionsHeading.getStyleClass().add("panel-title");
+        rosterSection.getStyleClass().add("roster-card");
+        submissionsSection.getStyleClass().add("submission-card");
+        renderRoster(List.of(), List.of());
+        renderSubmissions(List.of());
+
+        VBox rsContent = new VBox(16, rosterSection, submissionsSection);
+        rsContent.setPadding(new Insets(2, 2, 16, 2));
+        rosterAndSubmissionsPane = new ScrollPane(rsContent);
+        rosterAndSubmissionsPane.setFitToWidth(true);
+        rosterAndSubmissionsPane.getStyleClass().add("edge-to-edge");
+
+        getChildren().setAll(statsBar, lockedSection, bannerBox, allowedLabel, filterBar, table);
+    }
+
+    public Node getRosterAndSubmissionsPane() {
+        return rosterAndSubmissionsPane;
+    }
+
+    public IntegerProperty lockedCountProperty() {
+        return lockedCount;
+    }
+
+    public IntegerProperty violationCountProperty() {
+        return violationCount;
+    }
+
+    public IntegerProperty activeStudentCountProperty() {
+        return activeStudentCount;
+    }
+
+    public IntegerProperty submissionCountProperty() {
+        return submissionCount;
+    }
+
+    private FlowPane buildStatsBar() {
+        VBox cardActive = buildMetricCard("Active Students", statActiveStudents, "metric-value-success");
+        VBox cardInactive = buildMetricCard("Disconnected", statInactiveStudents, "metric-value-muted");
+        VBox cardViolations = buildMetricCard("Violations", statViolations, "metric-value-danger");
+        VBox cardLocked = buildMetricCard("Locked Now", statLocked, "metric-value-warn");
+        VBox cardWeb = buildMetricCard("Website Policy", statWebsites, "metric-value-accent");
+
+        FlowPane bar = new FlowPane(10, 10, cardActive, cardInactive, cardViolations, cardLocked, cardWeb);
+        bar.setAlignment(Pos.CENTER_LEFT);
+        Motion.staggerEntrance(List.of(cardActive, cardInactive, cardViolations, cardLocked, cardWeb));
+        return bar;
+    }
+
+    private VBox buildMetricCard(String title, Label valLabel, String valueClass) {
+        valLabel.getStyleClass().addAll("metric-value", valueClass);
+        Label tLabel = new Label(title);
+        tLabel.getStyleClass().add("metric-label");
+        VBox box = new VBox(2, valLabel, tLabel);
+        box.getStyleClass().add("metric-card");
+        box.setMinWidth(134);
+        return box;
+    }
+
+    private void configureTable() {
+        TableColumn<AlertRow, String> studentCol = col("Student", AlertRow::getStudent, 175, "table-cell-strong");
+
+        TableColumn<AlertRow, String> appCol = new TableColumn<>("Detected App / Website");
+        appCol.setPrefWidth(230);
+        appCol.setCellValueFactory(cell -> new SimpleStringProperty(
+                cell.getValue() != null ? cell.getValue().getApp() : ""));
         appCol.setCellFactory(c -> new TableCell<>() {
             @Override
             protected void updateItem(String item, boolean empty) {
                 super.updateItem(item, empty);
+                getStyleClass().remove("table-cell-danger");
                 if (empty || item == null) {
                     setText(null);
-                    setStyle("");
                 } else {
                     setText(item);
                     setWrapText(true);
-                    setStyle("-fx-text-fill: #f87171; -fx-font-weight: bold; -fx-font-size: 12.5px;");
+                    getStyleClass().add("table-cell-danger");
                 }
             }
         });
-        TableColumn<AlertRow, String> pathCol    = col("Executable / Target",    AlertRow::getPath,    190, "cell-dim");
-        TableColumn<AlertRow, String> timeCol    = col("Time",                   AlertRow::getTime,    100, "cell-dim");
 
-        TableColumn<AlertRow, AlertRow> screenshotCol = new TableColumn<>("Screenshot");
-        screenshotCol.setPrefWidth(95);
+        TableColumn<AlertRow, AlertRow> screenshotCol = new TableColumn<>("Evidence");
+        screenshotCol.setPrefWidth(98);
         screenshotCol.setSortable(false);
         screenshotCol.setCellValueFactory(cell -> new SimpleObjectProperty<>(cell.getValue()));
         screenshotCol.setCellFactory(c -> new TableCell<>() {
             private final ImageView view = new ImageView();
             {
-                view.setFitWidth(68);
+                view.setFitWidth(72);
                 view.setFitHeight(42);
                 view.setPreserveRatio(true);
-                view.setStyle("-fx-cursor: hand; -fx-effect: dropshadow(gaussian, rgba(0,0,0,0.5), 4, 0, 0, 1);");
-                Tooltip.install(view, new Tooltip("Click to view full screenshot"));
+                view.setSmooth(true);
+                view.setStyle("-fx-cursor: hand;");
+                Tooltip.install(view, new Tooltip("Click to inspect full screenshot"));
             }
+
             @Override
             protected void updateItem(AlertRow row, boolean empty) {
                 super.updateItem(row, empty);
@@ -223,13 +303,8 @@ public class RoomMonitorPanel extends VBox {
             }
         });
 
-        // Combined Action & Unlock Column
-        // Bug 2 fix: Unlock button and lock code only appear on the MOST RECENT row for a
-        // locked student (i.e. the first occurrence of that student name in filteredRows,
-        // since new violations are prepended at index 0). All older rows for the same student
-        // just show "✅ Unlocked / Active" regardless of lock state.
-        TableColumn<AlertRow, AlertRow> actionCol = new TableColumn<>("Lock Status & Quick Action");
-        actionCol.setPrefWidth(240);
+        TableColumn<AlertRow, AlertRow> actionCol = new TableColumn<>("Status & Quick Action");
+        actionCol.setPrefWidth(250);
         actionCol.setSortable(false);
         actionCol.setCellValueFactory(cell -> new SimpleObjectProperty<>(cell.getValue()));
         actionCol.setCellFactory(c -> new TableCell<>() {
@@ -245,12 +320,11 @@ public class RoomMonitorPanel extends VBox {
                 String rawName = row.getStudentRawName();
                 LockStore.LockedStudent lock = activeLocks.get(rawName == null ? "" : rawName.toLowerCase(Locale.ROOT));
 
-                // Only the FIRST occurrence of this student in the visible list shows the
-                // lock widget. Every earlier row (higher index = older) shows the plain label.
+                // Only the most recent row (first occurrence) for a locked student shows the code & Unlock action.
                 boolean isFirstOccurrence = true;
                 int myIndex = getIndex();
                 if (myIndex > 0 && getTableView() != null) {
-                    java.util.List<AlertRow> items = getTableView().getItems();
+                    List<AlertRow> items = getTableView().getItems();
                     for (int i = 0; i < myIndex && i < items.size(); i++) {
                         AlertRow earlier = items.get(i);
                         if (earlier != null && rawName != null
@@ -262,88 +336,41 @@ public class RoomMonitorPanel extends VBox {
                 }
 
                 if (lock != null && isFirstOccurrence) {
-                    Label badge = new Label("\uD83D\uDD12 LOCKED");
-                    badge.setStyle("-fx-text-fill: #ef4444; -fx-font-weight: bold; -fx-font-size: 11px;");
+                    Label badge = new Label("LOCKED");
+                    badge.getStyleClass().addAll("chip", "chip-danger");
 
-                    Label codeLbl = new Label("Code: " + lock.unlockCode());
-                    codeLbl.setStyle("-fx-font-weight: bold; -fx-text-fill: #fde047; -fx-font-size: 11px; "
-                            + "-fx-background-color: rgba(234, 179, 8, 0.25); -fx-padding: 3 7; -fx-background-radius: 4;");
+                    Label codeLbl = new Label(lock.unlockCode());
+                    codeLbl.getStyleClass().add("unlock-code-badge");
+                    codeLbl.setTooltip(new Tooltip("6-character student unlock code"));
 
                     Button unlockBtn = new Button("Unlock");
                     unlockBtn.getStyleClass().addAll("primary", "sm");
-                    unlockBtn.setStyle("-fx-font-size: 11px; -fx-padding: 3 10;");
+                    Motion.press(unlockBtn);
                     unlockBtn.setOnAction(e -> {
                         unlockBtn.setDisable(true);
                         unlockStudent(rawName);
                     });
 
-                    HBox box = new HBox(8, badge, codeLbl, unlockBtn);
+                    HBox box = new HBox(7, badge, codeLbl, unlockBtn);
                     box.setAlignment(Pos.CENTER_LEFT);
                     setGraphic(box);
                     setText(null);
                 } else {
-                    Label okLbl = new Label(lock != null ? "\uD83D\uDD12 LOCKED" : "\u2705 Unlocked / Active");
-                    okLbl.setStyle(lock != null
-                            ? "-fx-text-fill: #ef4444; -fx-font-weight: bold; -fx-font-size: 11px;"
-                            : "-fx-text-fill: #4ade80; -fx-font-weight: bold; -fx-font-size: 11px;");
-                    setGraphic(okLbl);
+                    Label stateLbl = new Label(lock != null ? "Locked" : "Unlocked / Active");
+                    stateLbl.getStyleClass().addAll("chip", lock != null ? "chip-danger" : "chip-success");
+                    setGraphic(stateLbl);
                     setText(null);
                 }
             }
         });
 
-        TableView<AlertRow> table = new TableView<>(filteredRows);
+        TableColumn<AlertRow, String> pathCol = col("Executable / Target", AlertRow::getPath, 190, "table-cell-dim");
+        TableColumn<AlertRow, String> timeCol = col("Time", AlertRow::getTime, 98, "table-cell-mono");
+
         table.getColumns().setAll(studentCol, appCol, screenshotCol, actionCol, pathCol, timeCol);
-        table.setPlaceholder(new Label("No alerts yet \u2014 waiting for a student to switch to an unapproved app."));
+        table.setPlaceholder(new Label("No violations yet \u2014 waiting for student activity."));
         table.getStyleClass().add("violation-table");
-        table.setRowFactory(tv -> new TableRow<>() {
-            @Override
-            protected void updateItem(AlertRow item, boolean empty) {
-                super.updateItem(item, empty);
-                if (empty || item == null) {
-                    setStyle("-fx-background-color: transparent;");
-                } else if (isSelected()) {
-                    setStyle("-fx-background-color: rgba(59, 108, 255, 0.25); -fx-border-color: rgba(59, 108, 255, 0.45); -fx-border-width: 0 0 1 0;");
-                } else {
-                    setStyle("-fx-background-color: rgba(255, 255, 255, 0.03); -fx-border-color: rgba(255, 255, 255, 0.05); -fx-border-width: 0 0 1 0;");
-                }
-            }
-        });
-        VBox.setVgrow(table, Priority.ALWAYS);
-
-        getChildren().setAll(statsBar, liveLabel, allowedLabel, rosterSection, lockedSection, bannerBox, filterBar, table);
-    }
-
-    private HBox buildStatsBar() {
-        Label roomCodeChip = new Label("Room: " + room.roomCode());
-        roomCodeChip.setStyle("-fx-background-color: rgba(59, 108, 255, 0.2); -fx-text-fill: #93c5fd; "
-                + "-fx-font-weight: bold; -fx-padding: 4 12; -fx-background-radius: 12; -fx-font-size: 12px;");
-
-        Label liveDot = new Label("\u25CF LIVE MONITORING");
-        liveDot.setStyle("-fx-text-fill: #4ade80; -fx-font-weight: bold; -fx-font-size: 12px;");
-
-        HBox cardViolations = buildMetricCard("Violations", statViolations, "#f87171");
-        HBox cardActive = buildMetricCard("Active Students", statActiveStudents, "#4ade80");
-        HBox cardInactive = buildMetricCard("Inactive / Left", statInactiveStudents, "#94a3b8");
-        HBox cardLocked = buildMetricCard("Locked Students", statLocked, "#fbbf24");
-        HBox cardWeb = buildMetricCard("Websites Policy", statWebsites, "#60a5fa");
-
-        HBox bar = new HBox(12, roomCodeChip, liveDot, Ui.spacer(), cardActive, cardInactive, cardViolations, cardLocked, cardWeb);
-        bar.setAlignment(Pos.CENTER_LEFT);
-        bar.setPadding(new Insets(2, 0, 4, 0));
-        return bar;
-    }
-
-    private HBox buildMetricCard(String title, Label valLabel, String accentColor) {
-        valLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: " + accentColor + ";");
-        Label tLabel = new Label(title);
-        tLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
-        VBox v = new VBox(1, valLabel, tLabel);
-        HBox box = new HBox(v);
-        box.setPadding(new Insets(4, 12, 4, 12));
-        box.setStyle("-fx-background-color: rgba(255, 255, 255, 0.04); -fx-background-radius: 8; "
-                + "-fx-border-color: rgba(255, 255, 255, 0.08); -fx-border-radius: 8;");
-        return box;
+        table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
     }
 
     private void applyFilter(String text) {
@@ -372,6 +399,7 @@ public class RoomMonitorPanel extends VBox {
         poller.scheduleWithFixedDelay(this::poll, 0, POLL_SECONDS, TimeUnit.SECONDS);
         poller.scheduleWithFixedDelay(this::pollLocked, 0, POLL_SECONDS, TimeUnit.SECONDS);
         poller.scheduleWithFixedDelay(this::pollRoster, 0, POLL_SECONDS, TimeUnit.SECONDS);
+        poller.scheduleWithFixedDelay(this::pollSubmissions, 0, 5, TimeUnit.SECONDS);
     }
 
     public synchronized void stopPolling() {
@@ -405,23 +433,29 @@ public class RoomMonitorPanel extends VBox {
                         history.add(0, r);
                     }
                     allRows.setAll(history);
+                    violationCount.set(allRows.size());
                     statViolations.setText(String.valueOf(allRows.size()));
-                    bannerLabel.setText("\u26A0 " + fresh.size() + (fresh.size() == 1 ? " violation" : " violations")
-                            + " recorded in this room \u2014 newest first.");
-                    bannerBox.setStyle("-fx-background-color: rgba(185, 28, 28, 0.25); -fx-border-color: rgba(239, 68, 68, 0.4); "
-                            + "-fx-border-radius: 8; -fx-background-radius: 8;");
-                    bannerLabel.setStyle("-fx-text-fill: #fca5a5; -fx-font-weight: bold;");
+                    setBannerState("monitor-banner-warn", Icons.WARNING, "icon-danger",
+                            fresh.size() + (fresh.size() == 1 ? " violation" : " violations")
+                                    + " recorded in this room \u2014 newest first.");
                 } else {
                     for (int i = 0; i < freshRows.size(); i++) {
                         allRows.add(0, freshRows.get(i));
                         flashAlarm(fresh.get(i));
                     }
+                    violationCount.set(allRows.size());
                     statViolations.setText(String.valueOf(allRows.size()));
                 }
             });
         } catch (Exception ex) {
             System.err.println("[RoomMonitorPanel] Could not read flags: " + ex.getMessage());
         }
+    }
+
+    private void setBannerState(String boxClass, String iconPath, String iconClass, String text) {
+        bannerLabel.setText(text);
+        bannerBox.getChildren().setAll(Icons.of(iconPath, 15, iconClass), bannerLabel);
+        bannerBox.getStyleClass().setAll(boxClass);
     }
 
     private void pollRoster() {
@@ -437,6 +471,7 @@ public class RoomMonitorPanel extends VBox {
                 }
             }
             Platform.runLater(() -> {
+                activeStudentCount.set(active.size());
                 statActiveStudents.setText(String.valueOf(active.size()));
                 statInactiveStudents.setText(String.valueOf(inactive.size()));
                 renderRoster(active, inactive);
@@ -447,93 +482,93 @@ public class RoomMonitorPanel extends VBox {
     }
 
     private void renderRoster(List<RoomMember> active, List<RoomMember> inactive) {
-        if (active.isEmpty() && inactive.isEmpty()) {
-            rosterSection.setVisible(false);
-            rosterSection.setManaged(false);
-            rosterSection.getChildren().clear();
-            return;
-        }
+        rosterHeading.setText("Student Roster (" + active.size() + " active, " + inactive.size() + " disconnected)");
 
-        rosterSection.setVisible(true);
-        rosterSection.setManaged(true);
-
-        rosterHeading.setText("👥 Student Roster & Live Activity (" + active.size() + " active, " + inactive.size() + " inactive):");
-        rosterHeading.setStyle("-fx-font-weight: bold; -fx-text-fill: #e2e8f0; -fx-font-size: 13.5px;");
-
-        VBox activeBox = new VBox(6);
-        activeBox.setStyle("-fx-background-color: rgba(34, 197, 94, 0.08); -fx-border-color: rgba(34, 197, 94, 0.25); "
-                + "-fx-border-radius: 10; -fx-background-radius: 10; -fx-padding: 10;");
+        VBox activeBox = new VBox(7);
         HBox.setHgrow(activeBox, Priority.ALWAYS);
-
-        Label activeTitle = new Label("🟢 Active & Connected (" + active.size() + ")");
-        activeTitle.setStyle("-fx-text-fill: #4ade80; -fx-font-weight: bold; -fx-font-size: 12.5px;");
-        activeBox.getChildren().add(activeTitle);
+        StackPane activeDot = new StackPane();
+        activeDot.getStyleClass().addAll("status-dot", "dot-live");
+        if (!active.isEmpty()) {
+            Motion.pulse(activeDot);
+        }
+        Label activeTitle = new Label("Connected (" + active.size() + ")");
+        activeTitle.getStyleClass().add("status-text-ok");
+        HBox activeHead = new HBox(7, activeDot, activeTitle);
+        activeHead.setAlignment(Pos.CENTER_LEFT);
+        activeBox.getChildren().add(activeHead);
 
         if (active.isEmpty()) {
             Label noActive = new Label("No students currently connected.");
-            noActive.setStyle("-fx-text-fill: #94a3b8; -fx-font-style: italic; -fx-font-size: 11.5px;");
+            noActive.getStyleClass().add("panel-subtitle");
             activeBox.getChildren().add(noActive);
         } else {
             for (RoomMember m : active) {
-                Label dot = new Label("●");
-                dot.setStyle("-fx-text-fill: #4ade80; -fx-font-size: 11px;");
+                StackPane dot = new StackPane();
+                dot.getStyleClass().addAll("status-dot", "dot-live");
                 Label name = new Label(m.displayName());
-                name.setStyle("-fx-text-fill: #f8fafc; -fx-font-weight: bold; -fx-font-size: 12px;");
+                name.getStyleClass().add("cell-title");
                 String roll = (m.rollNumber() != null && !m.rollNumber().isBlank() && !m.rollNumber().equals(m.displayName()))
-                        ? " [" + m.rollNumber() + "]" : "";
-                Label meta = new Label(roll + " · joined " + formatTime(m.joinedAt()));
-                meta.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
-                HBox row = new HBox(6, dot, name, meta);
+                        ? "[" + m.rollNumber() + "]  \u00b7  " : "";
+                Label meta = new Label(roll + "joined " + formatTime(m.joinedAt()));
+                meta.getStyleClass().add("cell-subtitle");
+                HBox row = new HBox(8, dot, name, Ui.spacer(), meta);
                 row.setAlignment(Pos.CENTER_LEFT);
+                row.getStyleClass().add("roster-row");
                 activeBox.getChildren().add(row);
             }
         }
 
-        VBox inactiveBox = new VBox(6);
-        inactiveBox.setStyle("-fx-background-color: rgba(148, 163, 184, 0.08); -fx-border-color: rgba(148, 163, 184, 0.25); "
-                + "-fx-border-radius: 10; -fx-background-radius: 10; -fx-padding: 10;");
+        VBox inactiveBox = new VBox(7);
         HBox.setHgrow(inactiveBox, Priority.ALWAYS);
-
-        Label inactiveTitle = new Label("⚪ Inactive / Disconnected (" + inactive.size() + ")");
-        inactiveTitle.setStyle("-fx-text-fill: #cbd5e1; -fx-font-weight: bold; -fx-font-size: 12.5px;");
-        inactiveBox.getChildren().add(inactiveTitle);
+        StackPane inactiveDot = new StackPane();
+        inactiveDot.getStyleClass().addAll("status-dot", "dot-danger");
+        Label inactiveTitle = new Label("Disconnected / Left (" + inactive.size() + ")");
+        inactiveTitle.getStyleClass().add("status-text-bad");
+        HBox inactiveHead = new HBox(7, inactiveDot, inactiveTitle);
+        inactiveHead.setAlignment(Pos.CENTER_LEFT);
+        inactiveBox.getChildren().add(inactiveHead);
 
         if (inactive.isEmpty()) {
             Label noInactive = new Label("All joined students are currently active.");
-            noInactive.setStyle("-fx-text-fill: #94a3b8; -fx-font-style: italic; -fx-font-size: 11.5px;");
+            noInactive.getStyleClass().add("panel-subtitle");
             inactiveBox.getChildren().add(noInactive);
         } else {
             for (RoomMember m : inactive) {
-                Label dot = new Label("○");
-                dot.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11px;");
+                StackPane dot = new StackPane();
+                dot.getStyleClass().addAll("status-dot", "dot-danger");
                 Label name = new Label(m.displayName());
-                name.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 12px;");
+                name.getStyleClass().add("cell-title");
                 String roll = (m.rollNumber() != null && !m.rollNumber().isBlank() && !m.rollNumber().equals(m.displayName()))
-                        ? " [" + m.rollNumber() + "]" : "";
+                        ? "[" + m.rollNumber() + "]  \u00b7  " : "";
                 String leftTime = m.leftAt() != null ? "left " + formatTime(m.leftAt()) : "disconnected";
-                Label meta = new Label(roll + " · " + leftTime);
-                meta.setStyle("-fx-text-fill: #64748b; -fx-font-size: 11px;");
-                HBox row = new HBox(6, dot, name, meta);
+                Label meta = new Label(roll + leftTime);
+                meta.getStyleClass().add("status-text-bad");
+                HBox row = new HBox(8, dot, name, Ui.spacer(), meta);
                 row.setAlignment(Pos.CENTER_LEFT);
+                row.getStyleClass().addAll("roster-row", "roster-row-disconnected");
                 inactiveBox.getChildren().add(row);
             }
         }
 
-        HBox listsContainer = new HBox(12, activeBox, inactiveBox);
-        rosterSection.getChildren().setAll(rosterHeading, listsContainer);
+        HBox columns = new HBox(16, activeBox, inactiveBox);
+        rosterSection.getChildren().setAll(rosterHeading, columns);
     }
 
     private void pollLocked() {
         try {
             List<LockStore.LockedStudent> locked = LockStore.list(room.id());
             Platform.runLater(() -> {
+                lockedCount.set(locked.size());
                 statLocked.setText(String.valueOf(locked.size()));
                 Map<String, LockStore.LockedStudent> map = new HashMap<>();
                 for (LockStore.LockedStudent s : locked) {
                     map.put(s.studentName().toLowerCase(Locale.ROOT), s);
                 }
-                activeLocks.clear();
-                activeLocks.putAll(map);
+                if (!map.equals(activeLocks)) {
+                    activeLocks.clear();
+                    activeLocks.putAll(map);
+                    table.refresh();
+                }
 
                 List<String> names = locked.stream().map(LockStore.LockedStudent::studentName).toList();
                 if (!names.equals(lockedNames)) {
@@ -547,32 +582,35 @@ public class RoomMonitorPanel extends VBox {
     }
 
     private void renderLocked(List<LockStore.LockedStudent> locked) {
+        boolean wasVisible = lockedSection.isVisible();
         lockedSection.setVisible(!locked.isEmpty());
         lockedSection.setManaged(!locked.isEmpty());
         if (locked.isEmpty()) {
             lockedSection.getChildren().clear();
             return;
         }
-        lockedHeading.setText("\uD83D\uDD12 " + locked.size()
+        lockedHeading.setText(locked.size()
                 + (locked.size() == 1 ? " student is currently locked" : " students are currently locked")
-                + " \u2014 click Unlock or provide their code:");
+                + " \u2014 unlock remotely or share their 6-character unlock code:");
+
+        HBox head = new HBox(8, Icons.of(Icons.LOCK, 15, "icon-danger"), lockedHeading);
+        head.setAlignment(Pos.CENTER_LEFT);
 
         VBox rowsBox = new VBox(8);
         for (LockStore.LockedStudent s : locked) {
             Label name = new Label(s.studentName());
-            name.setStyle("-fx-font-weight: bold; -fx-text-fill: #ffffff; -fx-font-size: 13.5px;");
+            name.getStyleClass().add("cell-title");
 
             String reasonText = s.reason() == null || s.reason().isBlank() ? "an unapproved app" : s.reason();
-            Label detail = new Label("opened " + reasonText + "  \u00b7  " + formatTime(s.lockedAt()));
-            detail.setStyle("-fx-text-fill: #fca5a5; -fx-font-size: 12px;");
+            Label detail = new Label("Opened " + reasonText + "  \u00b7  " + formatTime(s.lockedAt()));
+            detail.getStyleClass().add("status-text-bad");
             VBox text = new VBox(2, name, detail);
 
-            Label codeBadge = new Label("Unlock Code: " + s.unlockCode());
-            codeBadge.setStyle("-fx-font-weight: bold; -fx-text-fill: #fde047; -fx-font-size: 12.5px; "
-                    + "-fx-background-color: rgba(234, 179, 8, 0.25); -fx-padding: 4 8; -fx-background-radius: 6;");
+            Label codeBadge = new Label("Code: " + s.unlockCode());
+            codeBadge.getStyleClass().add("unlock-code-badge");
 
-            Button unlock = new Button("Unlock Student");
-            unlock.getStyleClass().add("primary");
+            Button unlock = Ui.primaryButton("Unlock Student", Icons.UNLOCK);
+            unlock.getStyleClass().add("sm");
             unlock.setOnAction(e -> {
                 unlock.setDisable(true);
                 unlockStudent(s.studentName());
@@ -580,11 +618,13 @@ public class RoomMonitorPanel extends VBox {
 
             HBox row = new HBox(12, text, Ui.spacer(), codeBadge, unlock);
             row.setAlignment(Pos.CENTER_LEFT);
-            row.setPadding(new Insets(6, 10, 6, 10));
-            row.setStyle("-fx-background-color: rgba(255, 255, 255, 0.05); -fx-background-radius: 6;");
+            row.getStyleClass().add("locked-alert-row");
             rowsBox.getChildren().add(row);
         }
-        lockedSection.getChildren().setAll(lockedHeading, rowsBox);
+        lockedSection.getChildren().setAll(head, rowsBox);
+        if (!wasVisible) {
+            Motion.reveal(lockedSection);
+        }
     }
 
     private void unlockStudent(String studentName) {
@@ -600,21 +640,204 @@ public class RoomMonitorPanel extends VBox {
         worker.start();
     }
 
+    private void pollSubmissions() {
+        try {
+            List<SubmissionService.SubmissionRecord> subs = SubmissionService.listSubmissions(room.id());
+            Platform.runLater(() -> {
+                if (subs.equals(lastSubmissions)) {
+                    return;
+                }
+                lastSubmissions = List.copyOf(subs);
+                submissionCount.set(subs.size());
+                renderSubmissions(subs);
+            });
+        } catch (Exception ex) {
+            System.err.println("[RoomMonitorPanel] Could not poll submissions: " + ex.getMessage());
+        }
+    }
+
+    private void renderSubmissions(List<SubmissionService.SubmissionRecord> subs) {
+        submissionsHeading.setText("Exam Submissions (" + subs.size() + ")");
+
+        if (subs.isEmpty()) {
+            Label empty = new Label("No exam answers have been submitted yet.");
+            empty.getStyleClass().add("panel-subtitle");
+            submissionsSection.getChildren().setAll(submissionsHeading, empty);
+            return;
+        }
+
+        Button downloadAllBtn = Ui.primaryButton("Download All (ZIP)", Icons.DOWNLOAD);
+        downloadAllBtn.getStyleClass().add("sm");
+        downloadAllBtn.setOnAction(e -> downloadAllSubmissions(subs, downloadAllBtn));
+
+        HBox headerBar = new HBox(12, submissionsHeading, Ui.spacer(), downloadAllBtn);
+        headerBar.setAlignment(Pos.CENTER_LEFT);
+
+        VBox rows = new VBox(8);
+        for (SubmissionService.SubmissionRecord sub : subs) {
+            String nameDisplay = sub.studentName()
+                    + (sub.rollNumber() != null && !sub.rollNumber().isBlank()
+                        && !sub.rollNumber().equals(sub.studentName())
+                       ? "  [" + sub.rollNumber() + "]" : "");
+            Label nameLbl = new Label(nameDisplay);
+            nameLbl.getStyleClass().add("cell-title");
+
+            String resubText = sub.resubmittedCount() > 0
+                    ? "  \u00b7  " + sub.resubmittedCount() + " resubmission(s)" : "";
+            String exportName = SubmissionService.getSubmissionExportFileName(sub);
+            Label metaLbl = new Label(exportName + "  \u00b7  "
+                    + SubmissionService.formatSize(sub.fileSize())
+                    + "  \u00b7  " + SubmissionService.formatTime(sub.submittedAt())
+                    + resubText);
+            metaLbl.getStyleClass().add("cell-subtitle");
+
+            Button viewBtn = new Button("Preview", Icons.of(Icons.EYE, 13));
+            viewBtn.getStyleClass().addAll("quiet", "sm");
+            Motion.press(viewBtn);
+            viewBtn.setOnAction(e -> showSubmissionTextDialog(sub));
+
+            Button downloadBtn = Ui.primaryButton("Download", Icons.DOWNLOAD);
+            downloadBtn.getStyleClass().add("sm");
+            long subId = sub.id();
+            downloadBtn.setOnAction(e -> downloadSubmission(subId, exportName, downloadBtn));
+
+            HBox row = new HBox(10, new VBox(2, nameLbl, metaLbl), Ui.spacer(), viewBtn, downloadBtn);
+            row.setAlignment(Pos.CENTER_LEFT);
+            row.getStyleClass().add("submission-row");
+            rows.getChildren().add(row);
+        }
+        submissionsSection.getChildren().setAll(headerBar, rows);
+    }
+
+    private void downloadAllSubmissions(List<SubmissionService.SubmissionRecord> subs, Button btn) {
+        if (subs == null || subs.isEmpty()) {
+            return;
+        }
+        btn.setDisable(true);
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Save All Submissions");
+        chooser.setInitialFileName("Room_" + room.roomCode() + "_All_Submissions.zip");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("ZIP Archive (*.zip)", "*.zip"));
+        java.io.File dest = chooser.showSaveDialog(getScene() != null ? getScene().getWindow() : null);
+        if (dest == null) {
+            btn.setDisable(false);
+            return;
+        }
+
+        Thread worker = new Thread(() -> {
+            try {
+                byte[] zipBytes = SubmissionService.createSubmissionsZip(subs);
+                java.nio.file.Files.write(dest.toPath(), zipBytes);
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    Ui.toast(this, "Saved all " + subs.size() + " submissions to " + dest.getName(), true);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    Ui.toast(this, "Download all failed: " + ex.getMessage(), false);
+                });
+            }
+        }, "download-all-submissions");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void downloadSubmission(long submissionId, String fileName, Button btn) {
+        btn.setDisable(true);
+
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Save Submission");
+        chooser.setInitialFileName(fileName);
+        chooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("Source Code", "*.java", "*.py", "*.c", "*.cpp", "*.js"),
+                new FileChooser.ExtensionFilter("Word Documents", "*.docx", "*.doc"),
+                new FileChooser.ExtensionFilter("PDF Files", "*.pdf"),
+                new FileChooser.ExtensionFilter("All Files", "*.*"));
+        java.io.File dest = chooser.showSaveDialog(getScene() != null ? getScene().getWindow() : null);
+        if (dest == null) {
+            btn.setDisable(false);
+            return;
+        }
+
+        Thread worker = new Thread(() -> {
+            try {
+                byte[] data = SubmissionService.downloadSubmission(submissionId);
+                java.nio.file.Files.write(dest.toPath(), data);
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    Ui.toast(this, "Saved submission to " + dest.getName(), true);
+                });
+            } catch (Exception ex) {
+                Platform.runLater(() -> {
+                    btn.setDisable(false);
+                    Ui.toast(this, "Download failed: " + ex.getMessage(), false);
+                });
+            }
+        }, "submission-download");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
+    private void showSubmissionTextDialog(SubmissionService.SubmissionRecord sub) {
+        Stage popup = new Stage();
+        popup.initModality(Modality.NONE);
+        popup.setTitle(AppInfo.NAME + " \u2014 Submission Preview: " + sub.studentName());
+
+        String rollText = (sub.rollNumber() != null && !sub.rollNumber().isBlank()) ? " [" + sub.rollNumber() + "]" : "";
+        String revText = sub.resubmittedCount() > 0 ? " (Revision " + (sub.resubmittedCount() + 1) + ")" : "";
+        Label title = new Label(sub.studentName() + rollText);
+        title.getStyleClass().add("dialog-title");
+        Label meta = new Label("Submitted " + SubmissionService.formatTime(sub.submittedAt()) + revText);
+        meta.getStyleClass().add("dialog-message");
+
+        Button closeBtn = new Button("Close");
+        closeBtn.getStyleClass().add("quiet");
+        Motion.press(closeBtn);
+        closeBtn.setOnAction(e -> popup.close());
+
+        HBox top = new HBox(12, new VBox(2, title, meta), Ui.spacer(), closeBtn);
+        top.setAlignment(Pos.CENTER_LEFT);
+        top.getStyleClass().add("modal-header");
+
+        TextArea preview = new TextArea("Loading submission text...");
+        preview.setEditable(false);
+        preview.setWrapText(true);
+        preview.getStyleClass().add("editor-textarea");
+        VBox.setVgrow(preview, Priority.ALWAYS);
+
+        VBox body = new VBox(preview);
+        body.getStyleClass().add("modal-body");
+        VBox.setVgrow(body, Priority.ALWAYS);
+
+        VBox root = new VBox(top, body);
+        root.getStyleClass().add("app-canvas");
+
+        Scene scene = new Scene(root, 760, 540);
+        Theme.styleWindow(popup, scene);
+        popup.setScene(scene);
+        popup.show();
+
+        Thread worker = new Thread(() -> {
+            String text = SubmissionService.loadSubmissionText(sub.id());
+            Platform.runLater(() -> preview.setText(text == null || text.isBlank() ? "(Empty or non-text submission)" : text));
+        }, "load-sub-text");
+        worker.setDaemon(true);
+        worker.start();
+    }
+
     public void refreshAllowedApps() {
         try {
             List<AllowedApp> fresh = RoomLookup.loadAllowedApps(room.id());
-            String text = "Allowed apps: " + (fresh.isEmpty()
-                    ? "(none yet \u2014 add apps in the Apps tab; the workspace app itself is always allowed)"
+            String text = "Permitted apps: " + (fresh.isEmpty()
+                    ? "None yet (add apps in the Allowed Applications tab; " + AppInfo.NAME + " itself is always permitted)"
                     : String.join(", ", fresh.stream().map(AllowedApp::describe).toList())
-                    + "  \u00b7  the workspace app itself is always allowed");
+                    + "  \u00b7  " + AppInfo.NAME + " itself is always permitted");
 
             UrlAllowlistPolicy policy = RoomUrlPolicyService.loadPolicy(room.id());
-            String webSummary;
-            if (policy != null && policy.enabled()) {
-                webSummary = "Active (" + policy.rules().size() + " sites)";
-            } else {
-                webSummary = "Open (No restrictions)";
-            }
+            String webSummary = (policy != null && policy.enabled())
+                    ? policy.rules().size() + (policy.rules().size() == 1 ? " site" : " sites")
+                    : "Open";
 
             Platform.runLater(() -> {
                 allowedLabel.setText(text);
@@ -627,9 +850,9 @@ public class RoomMonitorPanel extends VBox {
     private void flashAlarm(ViolationStore.Violation v) {
         String pathInfo = v.executablePath() != null && !v.executablePath().isBlank()
                 ? " (" + v.executablePath() + ")" : "";
-        bannerLabel.setText("\uD83D\uDEA8 VIOLATION: " + v.studentLabel() + " opened " + v.detectedApp() + pathInfo);
-        bannerBox.setStyle("-fx-background-color: rgba(220, 38, 38, 0.35); -fx-border-color: #ef4444; -fx-border-radius: 8; -fx-background-radius: 8;");
-        bannerLabel.setStyle("-fx-text-fill: #ffffff; -fx-font-weight: bold;");
+        setBannerState("monitor-banner-alarm", Icons.SHIELD_ALERT, "icon-on-danger",
+                "VIOLATION: " + v.studentLabel() + " opened " + v.detectedApp() + pathInfo);
+        Motion.shake(bannerBox);
         try {
             Toolkit.getDefaultToolkit().beep();
         } catch (Exception ignored) {
@@ -640,29 +863,36 @@ public class RoomMonitorPanel extends VBox {
     private void showFullScreenshot(AlertRow row, Image image) {
         Stage popup = new Stage();
         popup.initModality(Modality.NONE);
-        popup.setTitle("Evidence Capture \u2014 " + row.getStudent() + " \u00b7 " + row.getApp() + " \u00b7 " + row.getTime());
+        popup.setTitle(AppInfo.NAME + " \u2014 Evidence Capture: " + row.getStudent());
 
         ImageView full = new ImageView(image);
         full.setPreserveRatio(true);
         full.setFitWidth(Math.min(1100, Math.max(700, image.getWidth())));
 
-        Label title = new Label("Student: " + row.getStudent() + "  \u00b7  Detected: " + row.getApp() + "  \u00b7  " + row.getTime());
-        title.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #f8fafc;");
+        Label title = new Label(row.getStudent() + "  \u00b7  " + row.getApp());
+        title.getStyleClass().add("dialog-title");
+        Label meta = new Label("Captured at " + row.getTime());
+        meta.getStyleClass().add("dialog-message");
 
         Button closeBtn = new Button("Close");
-        closeBtn.getStyleClass().add("primary");
+        closeBtn.getStyleClass().add("quiet");
+        Motion.press(closeBtn);
         closeBtn.setOnAction(e -> popup.close());
 
-        HBox top = new HBox(12, title, Ui.spacer(), closeBtn);
+        HBox top = new HBox(12, new VBox(2, title, meta), Ui.spacer(), closeBtn);
         top.setAlignment(Pos.CENTER_LEFT);
-        top.setPadding(new Insets(10, 16, 10, 16));
-        top.setStyle("-fx-background-color: #1e293b;");
+        top.getStyleClass().add("modal-header");
 
-        VBox root = new VBox(8, top, new StackPane(full));
-        root.setAlignment(Pos.CENTER);
-        root.setStyle("-fx-background-color: #0b0f19; -fx-padding: 0 0 16 0;");
+        StackPane imgWrap = new StackPane(full);
+        imgWrap.setPadding(new Insets(16));
+        VBox.setVgrow(imgWrap, Priority.ALWAYS);
 
-        popup.setScene(new javafx.scene.Scene(root));
+        VBox root = new VBox(top, imgWrap);
+        root.getStyleClass().add("app-canvas");
+
+        Scene scene = new Scene(root);
+        Theme.styleWindow(popup, scene);
+        popup.setScene(scene);
         popup.show();
     }
 
@@ -680,16 +910,12 @@ public class RoomMonitorPanel extends VBox {
             @Override
             protected void updateItem(String item, boolean empty) {
                 super.updateItem(item, empty);
+                getStyleClass().remove(styleClass);
                 if (empty || item == null) {
                     setText(null);
-                    setStyle("");
                 } else {
                     setText(item);
-                    setStyle(switch (styleClass) {
-                        case "cell-strong" -> "-fx-text-fill: #f8fafc; -fx-font-weight: bold;";
-                        case "cell-dim" -> "-fx-text-fill: #94a3b8; -fx-font-size: 11.5px;";
-                        default -> "-fx-text-fill: #e2e8f0;";
-                    });
+                    getStyleClass().add(styleClass);
                 }
             }
         });

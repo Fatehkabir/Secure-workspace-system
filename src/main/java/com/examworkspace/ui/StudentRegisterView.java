@@ -20,7 +20,7 @@ public class StudentRegisterView extends HBox {
     public StudentRegisterView(ExamWorkspaceApp app) {
         getStyleClass().add("auth-root");
 
-        Label kicker = new Label("STUDENT");
+        Label kicker = new Label("STUDENT WORKSPACE");
         kicker.getStyleClass().add("dash-kicker");
         Label title = new Label("Create account");
         title.getStyleClass().add("form-title");
@@ -47,7 +47,7 @@ public class StudentRegisterView extends HBox {
 
         Hyperlink back = new Hyperlink("Sign in");
         back.setOnAction(e -> app.showStudentLogin());
-        HBox footer = new HBox(2, new Label("Already registered?"), back);
+        HBox footer = new HBox(4, new Label("Already registered?"), back);
         footer.setAlignment(Pos.CENTER);
         footer.getStyleClass().add("form-footer");
 
@@ -77,18 +77,17 @@ public class StudentRegisterView extends HBox {
             });
         });
 
-        VBox form = new VBox(18,
-                new VBox(6, kicker, title, subtitle),
-                new VBox(14,
+        VBox form = new VBox(15,
+                new VBox(5, kicker, title, subtitle),
+                new VBox(11,
                         Ui.field("Full name", fullName),
                         Ui.field("Username", username),
                         Ui.field("Password", password),
                         Ui.field("Confirm password", confirm)),
                 banner,
                 create,
-                footer,
-                entryRow);
-        AuthLayout.fill(this, form);
+                new VBox(6, footer, entryRow));
+        AuthLayout.fill(this, form, AuthLayout.Role.STUDENT);
         Platform.runLater(fullName::requestFocus);
     }
 }

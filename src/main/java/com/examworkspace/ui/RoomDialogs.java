@@ -91,4 +91,4 @@ final class RoomDialogs {
     interface Attempt<T> {
         T run() throws RoomService.RoomException;
     }
-}
+}

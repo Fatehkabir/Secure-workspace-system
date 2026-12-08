@@ -1,8 +1,11 @@
 package com.examworkspace.monitor;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.alerts.RoomLookup;
+import com.examworkspace.browser.BrowserExtensionLockdown;
 import com.examworkspace.browser.BrowserProcesses;
 import com.examworkspace.browser.BrowserUrlAgent;
+import com.examworkspace.browser.IncognitoExtensionScanner;
 import com.examworkspace.browser.UrlAllowlistPolicy;
 import com.examworkspace.room.RoomUrlPolicyService;
 
@@ -211,6 +214,17 @@ public final class StudentRoomMonitor {
     private volatile ScheduledExecutorService refresher;
 
     /**
+     * The "Allow in incognito" bypass net: extensions the student pre-allowed in
+     * incognito/private windows (the classic AI-sidebar hole). Reported once per
+     * extension per session; scanned roughly every 60 s by the refresher thread.
+     */
+    private final java.util.Set<String> reportedIncognitoExtensions = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private final AtomicBoolean extensionFlagInFlight = new AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicInteger incognitoScanTick = new java.util.concurrent.atomic.AtomicInteger();
+    /** Refresh ticks between incognito-extension scans (REFRESH_SECONDS = 3 s each). */
+    private static final int INCOGNITO_SCAN_EVERY_TICKS = 20;
+
+    /**
      * @param roomId       the room the student is in
      * @param studentId    the student's account id, or null for a guest
      * @param fallbackName name to show if the join identity is unknown
@@ -239,7 +253,12 @@ public final class StudentRoomMonitor {
         started = true;
         Thread starter = new Thread(() -> {
             refreshAllowed();           // have the room's list before the first check
+            // Extension lockdown for the whole room session: every installed
+            // extension ("allowed in incognito" ones included) is disabled by the
+            // OS-level Chromium policy while the student stays in the room.
+            BrowserExtensionLockdown.engage();
             if (stopped) {
+                BrowserExtensionLockdown.release();  // stop() may have raced ahead of us
                 return;
             }
             monitor = new ForegroundMonitor(this::onDetected);
@@ -276,6 +295,7 @@ public final class StudentRoomMonitor {
             refresher.shutdownNow();
             refresher = null;
         }
+        BrowserExtensionLockdown.release();   // student browsers are normal again
     }
 
     // ── detection (runs once per second on the foreground-monitor thread) ────
@@ -325,10 +345,16 @@ public final class StudentRoomMonitor {
             String browserKey = p.processName().toLowerCase(Locale.ROOT);
             switch (decision.state()) {
                 case ALLOWED -> {
-                    // Record that this browser was last seen on an allowed page right now.
+                    if (isDisallowedBrowserAiOrExtension(p)) {
+                        lastAllowedBrowserMs.remove(browserKey);
+                        allowed = false;
+                        display = p.processName() + " \u2014 unauthorized AI assistant or extension (" + p.windowTitle() + ")";
+                    } else {
+                        // Record that this browser was last seen on an allowed page right now.
                     lastAllowedBrowserMs.put(browserKey, System.currentTimeMillis());
                     allowed = true;
                     reason = Optional.of(decision.reason());
+                    }
                 }
                 case IDLE -> {
                     // Internal pages (new-tab, blank) during navigation — treat as allowed
@@ -367,9 +393,9 @@ public final class StudentRoomMonitor {
 
         String key = p.processName().toLowerCase(Locale.ROOT) + "|" + (uwpHost ? p.windowTitle() : "")
                 + "|" + switch (decision.state()) {
-            case VIOLATION, ALLOWED -> decision.url();
-            default -> "";
-        };
+                    case VIOLATION, ALLOWED -> decision.url();
+                    default -> "";
+                };
 
         if (!key.equals(lastLoggedKey)) {
             lastLoggedKey = key;
@@ -403,12 +429,49 @@ public final class StudentRoomMonitor {
         }
     }
 
+    public static boolean isDisallowedBrowserAiOrExtensionTitle(String title) {
+        if (title == null || title.isBlank()) return false;
+        String t = title.toLowerCase(Locale.ROOT);
+        return t.contains("developer tools")
+                || t.contains("inspect element")
+                || t.contains("chrome-extension")
+                || t.contains("edge-extension")
+                || t.contains("ask gemini")
+                || t.contains("gemini in chrome")
+                || t.contains("google gemini")
+                || t.contains("side panel")
+                || t.contains("copilot in edge")
+                || t.contains("microsoft copilot")
+                || t.contains("ask copilot")
+                || t.contains("chatgpt")
+                || t.contains("claude.ai")
+                || t.contains("claude ai")
+                || t.contains("perplexity")
+                || t.contains("deepseek")
+                || t.contains("sider - ")
+                || t.contains("monica - ")
+                || t.equals("gemini")
+                || t.startsWith("gemini - ")
+                || t.endsWith(" - gemini")
+                || t.equals("copilot")
+                || t.startsWith("copilot - ")
+                || t.endsWith(" - copilot");
+    }
+
+    public static boolean isDisallowedBrowserAiOrExtension(ForegroundMonitor.ActiveProcess p) {
+        if (p == null) return false;
+        return isDisallowedBrowserAiOrExtensionTitle(p.windowTitle());
+    }
+
     /**
      * Reads the real address-bar URL of the foreground browser and compares it
      * with the room's website allowlist.
      */
     public boolean isWindowTitleAllowed(String windowTitle) {
         if (windowTitle == null || windowTitle.isBlank() || urlPolicy == null || !urlPolicy.enabled()) {
+            return false;
+        }
+        if (isDisallowedBrowserAiOrExtensionTitle(windowTitle)) {
             return false;
         }
         String titleLower = windowTitle.toLowerCase(Locale.ROOT);
@@ -441,6 +504,9 @@ public final class StudentRoomMonitor {
     }
 
     private UrlDecision decideByUrl(ForegroundMonitor.ActiveProcess p) {
+        if (isDisallowedBrowserAiOrExtension(p)) {
+            return new UrlDecision(UrlState.VIOLATION, "unauthorized AI assistant or extension (" + p.windowTitle() + ")", "");
+        }
         BrowserUrlAgent agent = BrowserUrlAgent.get();
         agent.start();
         String raw = agent.currentUrl(p.pid(), p.processName()).orElse("");
@@ -451,6 +517,12 @@ public final class StudentRoomMonitor {
             return new UrlDecision(UrlState.UNREADABLE, "", "");
         }
         String url = BrowserProcesses.withScheme(raw);
+        if (url.startsWith("chrome-extension://") || url.startsWith("edge-extension://")
+                || url.contains("gemini.google.com") || url.contains("copilot.microsoft.com")
+                || url.contains("chatgpt.com") || url.contains("claude.ai")
+                || url.contains("perplexity.ai") || url.contains("deepseek.com")) {
+            return new UrlDecision(UrlState.VIOLATION, "unauthorized browser extension or AI tool (" + url + ")", url);
+        }
         if (BrowserProcesses.isInternalUrl(url)) {
             return new UrlDecision(UrlState.IDLE, "", url);
         }
@@ -461,6 +533,9 @@ public final class StudentRoomMonitor {
             return new UrlDecision(UrlState.UNREADABLE, "", url);
         }
         if (UrlAllowlistPolicy.isAllowed(url, urlPolicy)) {
+            if (isDisallowedBrowserAiOrExtensionTitle(p.windowTitle())) {
+                return new UrlDecision(UrlState.VIOLATION, "unauthorized AI assistant or extension (" + p.windowTitle() + ")", url);
+            }
             return new UrlDecision(UrlState.ALLOWED, "page is on the teacher's website allowlist", url);
         }
         if (isWindowTitleAllowed(p.windowTitle())) {
@@ -579,11 +654,11 @@ public final class StudentRoomMonitor {
 
         if (p.pid() == ownPid) return Optional.of("this workspace app");
         if (!ownExePath.isEmpty() && path.equals(ownExePath)
-                && title.contains(OWN_WINDOW_TITLE)) {
-            return Optional.of("Exam Workspace window");
+                && AppInfo.matchesOwnWindowTitle(title)) {
+            return Optional.of(AppInfo.NAME + " window");
         }
-        if (title.contains(OWN_WINDOW_TITLE)) {
-            return Optional.of("Exam Workspace window");
+        if (AppInfo.matchesOwnWindowTitle(title)) {
+            return Optional.of(AppInfo.NAME + " window");
         }
         if (isSystemUiOrAlert(exe, path, title, p.windowClass())) {
             return Optional.of("Windows system UI or alert");
@@ -690,6 +765,9 @@ public final class StudentRoomMonitor {
         // Also respect the navigation-forgiveness window: if the student was on an
         // allowed page within NAV_FORGIVENESS_MS the address bar may just be loading.
         if (urlPolicy.enabled() && BrowserProcesses.isBrowser(p.processName())) {
+            if (isDisallowedBrowserAiOrExtension(p)) {
+                return false;
+            }
             if (isWindowTitleAllowed(p.windowTitle())) return true;
             String browserKey = p.processName().toLowerCase(Locale.ROOT);
             Long lastAllowed = lastAllowedBrowserMs.get(browserKey);
@@ -748,6 +826,102 @@ public final class StudentRoomMonitor {
         } catch (Exception ignored) {
             // Keep the previous list if the database is briefly busy.
         }
+        maybeScanIncognitoExtensions();
+    }
+
+    // ── "allow in incognito" bypass net ───────────────────────────────────────
+
+    /**
+     * Periodically scans the installed browser profiles for extensions the student
+     * allowed in Incognito (the hole that lets an AI sidebar ride along inside the
+     * managed incognito window). Runs on the refresher thread; each scan reads a
+     * few preference files and costs well under a second.
+     */
+    private void maybeScanIncognitoExtensions() {
+        int tick = incognitoScanTick.incrementAndGet();
+        if (tick % INCOGNITO_SCAN_EVERY_TICKS != 3) {
+            return;  // first pass ~6 s after join, then about once a minute
+        }
+        try {
+            if (locked || LockStore.hasLocalLock(roomId, fallbackName)) {
+                return;
+            }
+            List<IncognitoExtensionScanner.IncognitoExtension> found = IncognitoExtensionScanner.scan();
+            for (IncognitoExtensionScanner.IncognitoExtension ext : found) {
+                String key = ext.browser() + "|" + ext.id() + "|" + ext.name();
+                if (!reportedIncognitoExtensions.add(key)) {
+                    continue;  // already reported this session
+                }
+                if (ext.aiCapable()) {
+                    log("BYPASS ATTEMPT: " + ext + " is allowed in Incognito - AI tool would run inside the exam browser.");
+                    flagIncognitoExtension(ext);
+                    return;     // workspace locks; no need to report more this round
+                }
+                log("Incognito-allowed (non-AI) extension detected: " + ext);
+                onWarning.accept("Browser extension \"" + ext.name() + "\" (" + ext.browser()
+                        + ") is set to Allow in Incognito. The exam lockdown keeps extensions off, "
+                        + "but remove it from Incognito to avoid being reported.");
+            }
+        } catch (Throwable t) {
+            log("Incognito-extension scan failed: " + t.getMessage());
+        }
+    }
+
+    /**
+     * Same escalation path as a foreground violation: screenshot, immediate lock,
+     * violation row for the teacher's Live Monitor (offline queue if the database
+     * is unreachable), and the lock mirrored into LockStore.
+     */
+    private void flagIncognitoExtension(IncognitoExtensionScanner.IncognitoExtension ext) {
+        if (!extensionFlagInFlight.compareAndSet(false, true)) {
+            return;
+        }
+        Thread worker = new Thread(() -> {
+            String pathStub = ext.browser() + " incognito extension " + ext.id();
+            try {
+                SessionIdentity.Identity who = SessionIdentity.recall(roomId);
+                String name = who != null && who.displayName() != null ? who.displayName() : fallbackName;
+                String roll = who != null ? who.rollNumber() : null;
+
+                String display = ext.browser() + " \u2014 AI extension \"" + ext.name()
+                        + "\" allowed in Incognito";
+                String screenshot = ScreenshotCapture.captureBase64();
+
+                // 1. Lock the student app IMMEDIATELY on the client device
+                this.locked = true;
+                log("Locking workspace \u2014 incognito-enabled AI extension: " + ext.name());
+                onLocked.accept(display);
+
+                // 2. Transmit violation to teacher/DB or buffer locally if offline
+                try {
+                    ViolationStore.record(roomId, studentId, roll, name, display, pathStub, screenshot);
+                    log("Incognito-extension violation recorded for " + name
+                            + (screenshot != null ? " (with screenshot)" : " (screenshot unavailable)"));
+                    onFlagged.accept("Your teacher has been notified about the Incognito-enabled AI extension \""
+                            + ext.name() + "\".");
+                } catch (Exception ex) {
+                    log("Could not record incognito-extension violation (" + ex.getMessage()
+                            + ") \u2014 saving to offline queue.");
+                    OfflineViolationQueue.enqueue(roomId, studentId, roll, name, display, pathStub, screenshot);
+                    onFlagged.accept("Incognito AI extension flagged offline. Workspace locked.");
+                }
+
+                // 3. Register lock in LockStore (central database + local mirror)
+                try {
+                    LockStore.lock(roomId, name, display);
+                } catch (Exception ex) {
+                    log("Could not sync lock for incognito-extension violation (" + ex.getMessage()
+                            + ") \u2014 local lock is enforced.");
+                }
+            } catch (Throwable t) {
+                log("Error during incognito-extension violation handling: " + t.getMessage());
+            } finally {
+                extensionFlagInFlight.set(false);
+            }
+        });
+        worker.setDaemon(true);
+        worker.setName("incognito-extension-writer");
+        worker.start();
     }
 
     private void log(String message) {

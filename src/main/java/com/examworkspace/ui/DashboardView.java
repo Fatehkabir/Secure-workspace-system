@@ -24,8 +24,6 @@ import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
-import javafx.scene.control.ToggleButton;
-import javafx.scene.control.ToggleGroup;
 import javafx.scene.control.Tooltip;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
@@ -37,7 +35,6 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
-import javafx.scene.shape.Circle;
 import javafx.stage.FileChooser;
 import javafx.util.Duration;
 
@@ -74,11 +71,13 @@ public class DashboardView extends BorderPane {
     private final Map<Long, List<RoomMember>> members = new HashMap<>();
     private final Map<Long, Label> statusBadges = new HashMap<>();
     private final Map<Long, StackPane> statusDots = new HashMap<>();
-    private final Label livePill = new Label();
+    private final HBox livePillBox = new HBox(7);
+    private final StackPane livePillDot = new StackPane();
+    private final Label livePillLabel = new Label();
     private final Label panelStatus = new Label();
-    private final FlowPane cards = new FlowPane(16, 16);
+    private final FlowPane cards = new FlowPane(14, 14);
     private final VBox panelHost = new VBox();
-    private final VBox roomNav = new VBox(4);
+    private final VBox roomNav = new VBox(3);
     private ScrollPane scroll;
     private ScheduledExecutorService memberRefresher;
 
@@ -110,19 +109,9 @@ public class DashboardView extends BorderPane {
     }
 
     private Node sidebar() {
-        StackPane mark = new StackPane(Icons.of(Icons.LOGO, 18, "icon-on-accent"));
-        mark.getStyleClass().add("brand-mark");
-        Label brandName = new Label("Exam Workspace");
-        brandName.getStyleClass().add("brand-title");
-        Label brandRole = new Label("TEACHER CONSOLE");
-        brandRole.getStyleClass().add("brand-kicker");
-        HBox brand = new HBox(10, mark, new VBox(1, brandName, brandRole));
-        brand.setAlignment(Pos.CENTER_LEFT);
-
-        Button exams = new Button("Exam Rooms", Icons.of(Icons.DASHBOARD, 16, "icon-on-accent"));
-        exams.getStyleClass().add("side-nav-active");
-        exams.setMaxWidth(Double.MAX_VALUE);
-        exams.setAlignment(Pos.CENTER_LEFT);
+        HBox brand = BrandMark.lockup(36, "TEACHER CONSOLE");
+        Button exams = AppShell.navItem(Icons.DASHBOARD, "Exam Rooms", true);
+        exams.setMouseTransparent(true);
 
         Label section = new Label("YOUR ROOMS");
         section.getStyleClass().add("side-section");
@@ -132,27 +121,33 @@ public class DashboardView extends BorderPane {
         roomScroll.getStyleClass().addAll("edge-to-edge", "side-scroll");
         VBox.setVgrow(roomScroll, Priority.ALWAYS);
 
-        Ui.Avatar avatar = new Ui.Avatar(36);
+        Button themeToggle = Ui.themeToggleButton(false);
+
+        Ui.Avatar avatar = new Ui.Avatar(34);
         avatar.setName(teacher.fullName());
         Label name = new Label(teacher.fullName());
         name.getStyleClass().add("user-name");
-        Label role = new Label("Teaching staff");
+        Label role = new Label("@" + teacher.username());
         role.getStyleClass().add("user-handle");
-        Button signOut = new Button("Sign out");
-        signOut.getStyleClass().add("quiet");
-        signOut.setMaxWidth(Double.MAX_VALUE);
+        VBox identity = new VBox(1, name, role);
+        identity.setMinWidth(0);
+        HBox.setHgrow(identity, Priority.ALWAYS);
+
+        Button signOut = Ui.iconButton(Icons.LOGOUT, "Sign out");
+        signOut.getStyleClass().add("icon-button-on-dark");
         signOut.setOnAction(e -> app.showLogin());
 
-        VBox user = new VBox(8, new HBox(10, avatar, new VBox(1, name, role)), signOut);
-        user.getStyleClass().add("side-user");
+        HBox userCard = new HBox(10, avatar, identity, signOut);
+        userCard.setAlignment(Pos.CENTER_LEFT);
+        userCard.getStyleClass().add("side-user");
 
-        VBox side = new VBox(16, brand, exams, section, roomScroll, user);
-        side.getStyleClass().add("dash-sidebar");
+        VBox footer = new VBox(8, themeToggle, userCard);
+        footer.getStyleClass().add("side-footer");
+
+        VBox side = new VBox(12, brand, exams, section, roomScroll, footer);
+        side.getStyleClass().add("nav-rail");
         VBox.setVgrow(roomScroll, Priority.ALWAYS);
-
-        StackPane frame = new StackPane(side);
-        frame.getStyleClass().add("dash-sidebar-frame");
-        return frame;
+        return side;
     }
 
     private Node main() {
@@ -160,43 +155,38 @@ public class DashboardView extends BorderPane {
         kicker.getStyleClass().add("dash-kicker");
         Label title = new Label("Exam Rooms");
         title.getStyleClass().add("dash-title");
-        livePill.getStyleClass().add("live-pill");
 
-        Label serverBadge = new Label("📡 Server: " + com.examworkspace.db.Database.getServerDisplayName());
-        serverBadge.setStyle("-fx-padding: 4 10; -fx-background-color: rgba(16, 185, 129, 0.15); -fx-text-fill: #10b981; -fx-font-weight: bold; -fx-background-radius: 12;");
-        serverBadge.setCursor(javafx.scene.Cursor.HAND);
+        Button serverBadge = new Button("Server: " + com.examworkspace.db.Database.getServerDisplayName(),
+                Icons.of(Icons.SERVER, 13));
+        serverBadge.getStyleClass().add("server-badge");
         serverBadge.setTooltip(new Tooltip("Click to view or change Server Connection"));
-        serverBadge.setOnMouseClicked(e -> ServerConfigDialog.show(this, () -> {
-            serverBadge.setText("📡 Server: " + com.examworkspace.db.Database.getServerDisplayName());
+        Motion.press(serverBadge);
+        serverBadge.setOnAction(e -> ServerConfigDialog.show(this, () -> {
+            serverBadge.setText("Server: " + com.examworkspace.db.Database.getServerDisplayName());
             reload();
         }));
 
-        Button create = new Button("+  New Room");
-        create.getStyleClass().add("pink");
+        livePillDot.getStyleClass().addAll("status-dot", "dot-live");
+        livePillBox.setAlignment(Pos.CENTER_LEFT);
+        livePillBox.getChildren().setAll(livePillDot, livePillLabel);
+        livePillBox.getStyleClass().addAll("live-pill", "live-pill-idle");
+
+        Button create = Ui.primaryButton("New Room", Icons.PLUS);
         create.setOnAction(e -> createRoom());
-        HBox header = new HBox(12, new VBox(2, kicker, title), Ui.spacer(), serverBadge, livePill, create);
+
+        FlowPane headerActions = new FlowPane(8, 8, serverBadge, livePillBox, create);
+        headerActions.setAlignment(Pos.CENTER_RIGHT);
+
+        HBox header = new HBox(12, new VBox(2, kicker, title), Ui.spacer(), headerActions);
         header.setAlignment(Pos.CENTER_LEFT);
 
-        ToggleGroup group = new ToggleGroup();
-        HBox filters = new HBox(8);
-        filters.setAlignment(Pos.CENTER_LEFT);
+        SegmentedTabs filterTabs = new SegmentedTabs();
         for (Filter option : Filter.values()) {
-            ToggleButton chip = new ToggleButton(option.label);
-            chip.setToggleGroup(group);
-            chip.setUserData(option);
-            chip.getStyleClass().add("filter-chip");
-            chip.setSelected(option == Filter.ALL);
-            filters.getChildren().add(chip);
+            filterTabs.addTab(option.name(), option.label, null);
         }
-        group.selectedToggleProperty().addListener((obs, previous, selected) -> {
-            if (selected == null && previous != null) {
-                previous.setSelected(true);
-                return;
-            }
-            if (selected != null) {
-                filter = (Filter) selected.getUserData();
-                renderBoard();
-            }
+        filterTabs.setOnSelect((idx, dir) -> {
+            filter = Filter.values()[idx];
+            renderBoard(true);
         });
 
         cards.getStyleClass().add("exam-grid");
@@ -206,7 +196,7 @@ public class DashboardView extends BorderPane {
         scroll.getStyleClass().add("edge-to-edge");
         VBox.setVgrow(scroll, Priority.ALWAYS);
 
-        VBox page = new VBox(18, header, filters, scroll);
+        VBox page = new VBox(16, header, filterTabs, scroll);
         page.getStyleClass().add("dash-main");
         VBox.setVgrow(scroll, Priority.ALWAYS);
         return page;
@@ -274,13 +264,13 @@ public class DashboardView extends BorderPane {
                     .orElse(loaded.getFirst())
                     .id();
         }
-        render();
+        render(true);
         armBoundary();
     }
 
-    private void render() {
+    private void render(boolean animateCards) {
         renderNav();
-        renderBoard();
+        renderBoard(animateCards);
         updateLivePill();
     }
 
@@ -317,7 +307,7 @@ public class DashboardView extends BorderPane {
         }
     }
 
-    private void renderBoard() {
+    private void renderBoard(boolean animateCards) {
         cards.getChildren().clear();
         statusBadges.clear();
         Instant now = Instant.now();
@@ -334,14 +324,20 @@ public class DashboardView extends BorderPane {
             cards.getChildren().add(Ui.emptyState(Icons.SEARCH, "Nothing in this filter",
                     "No rooms are " + filter.label.toLowerCase(Locale.ROOT) + " right now."));
         } else {
-            visible.forEach(room -> cards.getChildren().add(card(room, now)));
+            List<Node> cardNodes = new ArrayList<>(visible.size());
+            for (Room room : visible) {
+                cardNodes.add(card(room, now));
+            }
+            cards.getChildren().setAll(cardNodes);
+            if (animateCards) {
+                Motion.staggerEntrance(cardNodes);
+            }
         }
         renderPanel(now);
     }
 
     private Button newRoomButton() {
-        Button create = new Button("+  New Room");
-        create.getStyleClass().add("pink");
+        Button create = Ui.primaryButton("New Room", Icons.PLUS);
         create.setOnAction(e -> createRoom());
         return create;
     }
@@ -354,7 +350,7 @@ public class DashboardView extends BorderPane {
 
         int joined = members.getOrDefault(room.id(), List.of()).size();
         Label count = new Label((room.appCount() == 1 ? "1 app" : room.appCount() + " apps")
-                + "  ·  " + (joined == 1 ? "1 joined" : joined + " joined"));
+                + "  \u00b7  " + (joined == 1 ? "1 live" : joined + " live"));
         count.getStyleClass().add("card-meta");
         HBox top = new HBox(8, badge, Ui.spacer(), count);
         top.setAlignment(Pos.CENTER_LEFT);
@@ -363,25 +359,27 @@ public class DashboardView extends BorderPane {
         name.getStyleClass().add("exam-card-name");
         Label code = new Label(room.roomCode());
         code.getStyleClass().add("exam-card-code");
-        Label when = new Label(formatSchedule(room));
-        when.getStyleClass().add("exam-card-when");
+
+        HBox whenRow = new HBox(6, Icons.of(Icons.CALENDAR, 12), new Label(formatSchedule(room)));
+        whenRow.setAlignment(Pos.CENTER_LEFT);
+        ((Label) whenRow.getChildren().get(1)).getStyleClass().add("exam-card-when");
 
         FlowPane chips = new FlowPane(6, 6);
         List<AppEntry> roomApps = apps.getOrDefault(room.id(), List.of());
-        roomApps.stream().limit(3).forEach(app -> chips.getChildren().add(miniChip(app)));
+        roomApps.stream().limit(3).forEach(entry -> chips.getChildren().add(miniChip(entry)));
         if (roomApps.size() > 3) {
             Label more = new Label("+" + (roomApps.size() - 3));
             more.getStyleClass().add("mini-more");
             chips.getChildren().add(more);
         }
 
-        VBox card = new VBox(8, top, name, code, when, chips);
+        VBox card = new VBox(8, top, new VBox(2, name, code), whenRow, chips);
         card.getStyleClass().add("exam-card");
         if (selectedId != null && room.id() == selectedId) {
             card.getStyleClass().add("exam-card-selected");
         }
-        card.setPrefWidth(280);
-        Motion.lift(card);
+        card.setPrefWidth(278);
+        Motion.cardHover(card);
         card.setOnMouseClicked(e -> {
             if (e.getButton() == MouseButton.PRIMARY) {
                 select(room.id());
@@ -390,16 +388,19 @@ public class DashboardView extends BorderPane {
         return card;
     }
 
-    private Node miniChip(AppEntry app) {
-        Label name = new Label(app.name());
+    private Node miniChip(AppEntry appEntry) {
+        Label name = new Label(appEntry.name());
         name.getStyleClass().add("mini-chip-name");
         name.setMaxWidth(110);
         AppGlyph glyph = new AppGlyph(18);
-        glyph.setApp(app);
+        glyph.setApp(appEntry);
         HBox chip = new HBox(6, glyph, name);
         chip.setAlignment(Pos.CENTER_LEFT);
         chip.getStyleClass().add("mini-chip");
-        chip.setOnMouseClicked(e -> launchApp(app));
+        chip.setOnMouseClicked(e -> {
+            e.consume();
+            launchApp(appEntry);
+        });
         return chip;
     }
 
@@ -409,59 +410,81 @@ public class DashboardView extends BorderPane {
         if (room == null) {
             return;
         }
-        Label title = new Label("Allowed Applications");
+        Label title = new Label(room.name());
         title.getStyleClass().add("panel-title");
-        Label subtitle = new Label("Apps permitted inside " + room.name());
+
+        panelStatus.setText(room.statusAt(now).label() + "  \u00b7  " + formatSchedule(room));
+        panelStatus.getStyleClass().setAll("panel-status",
+                "status-" + room.statusAt(now).name().toLowerCase(Locale.ROOT));
+
+        HBox titleRow = new HBox(10, title, panelStatus);
+        titleRow.setAlignment(Pos.CENTER_LEFT);
+
+        Label subtitle = new Label("Manage permitted software, access credentials, and live proctoring for this room.");
         subtitle.getStyleClass().add("panel-subtitle");
+        subtitle.setWrapText(true);
 
-        Button add = new Button("Add apps", Icons.of(Icons.PLUS, 14, "icon-on-accent"));
-        add.getStyleClass().add("primary");
-        add.setOnAction(e -> addInstalled(room));
-        Button browse = new Button("Browse");
-        browse.getStyleClass().add("quiet");
-        browse.setOnAction(e -> browseExe(room));
-        Button workspace = Ui.primaryButton("Open workspace", Icons.MONITOR);
+        Button workspace = Ui.primaryButton("Open Workspace", Icons.MONITOR);
         workspace.setOnAction(e -> app.showRoom(teacher, rooms, room));
-        Button delete = new Button("Delete room");
-        delete.getStyleClass().add("quiet");
-        delete.setOnAction(e -> deleteRoom(room));
-        HBox actions = new HBox(8, add, browse, workspace, delete);
-        actions.setAlignment(Pos.CENTER_RIGHT);
 
-        HBox head = new HBox(12, new VBox(2, title, subtitle), Ui.spacer(), actions);
+        Button add = new Button("Add apps", Icons.of(Icons.PLUS, 14));
+        add.getStyleClass().addAll("quiet", "sm");
+        Motion.press(add);
+        add.setOnAction(e -> addInstalled(room));
+
+        Button browse = new Button("Browse .exe", Icons.of(Icons.FOLDER, 14));
+        browse.getStyleClass().addAll("quiet", "sm");
+        Motion.press(browse);
+        browse.setOnAction(e -> browseExe(room));
+
+        Button editSchedule = new Button("Edit schedule", Icons.of(Icons.CALENDAR, 14));
+        editSchedule.getStyleClass().addAll("quiet", "sm");
+        Motion.press(editSchedule);
+        editSchedule.setOnAction(e -> editSchedule(room));
+
+        Button changePassword = new Button("Change password", Icons.of(Icons.LOCK, 14));
+        changePassword.getStyleClass().addAll("quiet", "sm");
+        Motion.press(changePassword);
+        changePassword.setOnAction(e -> changePassword(room));
+
+        Button delete = new Button("Delete room", Icons.of(Icons.TRASH, 14));
+        delete.getStyleClass().addAll("danger", "sm");
+        Motion.press(delete);
+        delete.setOnAction(e -> deleteRoom(room));
+
+        FlowPane actionBar = new FlowPane(8, 8, add, browse, editSchedule, changePassword, delete);
+        actionBar.setAlignment(Pos.CENTER_LEFT);
+
+        HBox head = new HBox(12, new VBox(4, titleRow, subtitle), Ui.spacer(), workspace);
         head.setAlignment(Pos.CENTER_LEFT);
 
-        panelStatus.setText(room.statusAt(now).label() + "  ·  " + formatSchedule(room));
-        panelStatus.getStyleClass().setAll("panel-status", "status-" + room.statusAt(now).name().toLowerCase(Locale.ROOT));
-        Button editSchedule = new Button("Edit schedule");
-        editSchedule.getStyleClass().add("quiet");
-        editSchedule.setOnAction(e -> editSchedule(room));
-        Button changePassword = new Button("Change password");
-        changePassword.getStyleClass().add("quiet");
-        changePassword.setOnAction(e -> changePassword(room));
-        HBox scheduleRow = new HBox(8, panelStatus, Ui.spacer(), editSchedule, changePassword);
-        scheduleRow.setAlignment(Pos.CENTER_LEFT);
+        VBox headerBlock = new VBox(10, head, actionBar);
+        headerBlock.getStyleClass().add("panel-header-bar");
 
-        panelHost.getChildren().add(new VBox(14, head, scheduleRow, credentials(room),
-                membersSection(room), appWrap(room)));
+        Label appsHeading = new Label("PERMITTED APPLICATIONS");
+        appsHeading.getStyleClass().add("section-heading");
+
+        VBox inspectorBody = new VBox(16, headerBlock, credentials(room),
+                membersSection(room), new VBox(8, appsHeading, appWrap(room)));
+        panelHost.getChildren().setAll(inspectorBody);
         panelHost.getStyleClass().setAll("exam-panel");
     }
 
     private Node membersSection(Room room) {
         List<RoomMember> roster = members.getOrDefault(room.id(), List.of());
-        Label title = new Label("Live students");
-        title.getStyleClass().add("panel-title");
+        Label title = new Label("LIVE STUDENTS");
+        title.getStyleClass().add("section-heading");
         Label subtitle = new Label(roster.isEmpty()
-                ? "No students are currently live in this room."
-                : roster.size() == 1 ? "1 student live" : roster.size() + " students live");
+                ? "No students are currently connected to this room."
+                : roster.size() == 1 ? "1 student currently active" : roster.size() + " students currently active");
         subtitle.getStyleClass().add("panel-subtitle");
 
-        VBox block = new VBox(10, new VBox(2, title, subtitle));
+        VBox block = new VBox(8, new VBox(2, title, subtitle));
         if (roster.isEmpty()) {
             return block;
         }
 
-        FlowPane flow = new FlowPane(10, 10);
+        FlowPane flow = new FlowPane(8, 8);
         for (RoomMember member : roster) {
             flow.getChildren().add(memberChip(member));
         }
@@ -470,14 +493,15 @@ public class DashboardView extends BorderPane {
     }
 
     private Node memberChip(RoomMember member) {
-        Circle presence = new Circle(4);
-        presence.setStyle("-fx-fill: #22c55e;");
-        Label roll = new Label(member.rollNumber());
-        roll.getStyleClass().add("app-chip-name");
+        StackPane presence = new StackPane();
+        presence.getStyleClass().addAll("status-dot", "dot-live");
+        Motion.pulse(presence);
         Label name = new Label(member.displayName());
-        name.getStyleClass().add("app-chip-kind");
+        name.getStyleClass().add("app-chip-name");
+        Label roll = new Label(member.rollNumber());
+        roll.getStyleClass().add("app-chip-kind");
         Label kind = new Label("Live");
-        kind.getStyleClass().add("chip");
+        kind.getStyleClass().addAll("chip", "chip-success");
         VBox text = new VBox(1, name, roll);
         HBox chip = new HBox(8, presence, text, kind);
         chip.setAlignment(Pos.CENTER_LEFT);
@@ -490,19 +514,19 @@ public class DashboardView extends BorderPane {
         idCaption.getStyleClass().add("cred-caption");
         Label idValue = new Label(room.roomCode());
         idValue.getStyleClass().add("cred-value");
-        Button copy = Ui.iconButton(Icons.FILE, "Copy room ID");
-        copy.getStyleClass().add("icon-button-on-dark");
-        copy.setOnAction(e -> {
+        Button copyId = Ui.iconButton(Icons.COPY, "Copy room ID");
+        copyId.getStyleClass().add("icon-button-on-dark");
+        copyId.setOnAction(e -> {
             ClipboardContent content = new ClipboardContent();
             content.putString(room.roomCode());
             Clipboard.getSystemClipboard().setContent(content);
-            Ui.toast(this, "Room ID copied", true);
+            Ui.toast(this, "Room ID copied to clipboard", true);
         });
-        HBox idRow = new HBox(8, new VBox(2, idCaption, idValue), copy);
+        HBox idRow = new HBox(8, new VBox(2, idCaption, idValue), Ui.spacer(), copyId);
         idRow.setAlignment(Pos.CENTER_LEFT);
         idRow.getStyleClass().add("cred-box");
 
-        Label passCaption = new Label("PASSWORD");
+        Label passCaption = new Label("ROOM PASSWORD");
         passCaption.getStyleClass().add("cred-caption");
         boolean hasPassword = room.roomPassword() != null && !room.roomPassword().isBlank();
         Label passValue = new Label();
@@ -510,12 +534,20 @@ public class DashboardView extends BorderPane {
         Button reveal = Ui.iconButton(Icons.EYE, "Show password");
         reveal.getStyleClass().add("icon-button-on-dark");
 
-        // The eye button really toggles: masked dots <-> the password itself,
-        // right in the card (it used to only flash a toast and the label always
-        // showed the password in plain text, so the option did nothing).
+        Button copyPass = Ui.iconButton(Icons.COPY, "Copy password");
+        copyPass.getStyleClass().add("icon-button-on-dark");
+        copyPass.setVisible(hasPassword);
+        copyPass.setManaged(hasPassword);
+        copyPass.setOnAction(e -> {
+            ClipboardContent content = new ClipboardContent();
+            content.putString(room.roomPassword());
+            Clipboard.getSystemClipboard().setContent(content);
+            Ui.toast(this, "Room password copied to clipboard", true);
+        });
+
         Runnable applyRevealState = () -> {
             if (!hasPassword) {
-                passValue.setText("—");
+                passValue.setText("\u2014");
                 reveal.setVisible(false);
                 reveal.setManaged(false);
                 return;
@@ -525,7 +557,7 @@ public class DashboardView extends BorderPane {
                 reveal.setGraphic(Icons.of(Icons.EYE_OFF, 16));
                 reveal.setTooltip(new Tooltip("Hide password"));
             } else {
-                passValue.setText("••••••••");
+                passValue.setText("\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022");
                 reveal.setGraphic(Icons.of(Icons.EYE, 16));
                 reveal.setTooltip(new Tooltip("Show password"));
             }
@@ -536,16 +568,15 @@ public class DashboardView extends BorderPane {
             applyRevealState.run();
         });
 
-        HBox passRow = new HBox(8, new VBox(2, passCaption, passValue), reveal);
+        HBox passRow = new HBox(6, new VBox(2, passCaption, passValue), Ui.spacer(), reveal, copyPass);
         passRow.setAlignment(Pos.CENTER_LEFT);
         passRow.getStyleClass().add("cred-box");
         HBox.setHgrow(idRow, Priority.ALWAYS);
         HBox.setHgrow(passRow, Priority.ALWAYS);
 
-        Label note = new Label("Only you can see this room's ID and password. Passwords are stored plainly in this version.");
+        Label note = new Label("Only visible to your teacher account. Share these credentials with students when the exam begins.");
         note.getStyleClass().add("cred-note");
-        VBox block = new VBox(8, new HBox(10, idRow, passRow), note);
-        return block;
+        return new VBox(8, new HBox(12, idRow, passRow), note);
     }
 
     private Node appWrap(Room room) {
@@ -553,9 +584,9 @@ public class DashboardView extends BorderPane {
         for (AppEntry appEntry : apps.getOrDefault(room.id(), List.of())) {
             flow.getChildren().add(appChip(room, appEntry));
         }
-        Button addTile = new Button("Add app");
-        addTile.setGraphic(Icons.of(Icons.PLUS, 16));
+        Button addTile = new Button("Add app", Icons.of(Icons.PLUS, 14));
         addTile.getStyleClass().add("add-tile");
+        Motion.press(addTile);
         addTile.setOnAction(e -> addInstalled(room));
         flow.getChildren().add(addTile);
         return flow;
@@ -564,16 +595,17 @@ public class DashboardView extends BorderPane {
     private Node appChip(Room room, AppEntry appEntry) {
         Label name = new Label(appEntry.name());
         name.getStyleClass().add("app-chip-name");
-        name.setMaxWidth(140);
+        name.setMaxWidth(150);
         Label kind = new Label(appEntry.targetType() == AppEntry.TargetType.EXECUTABLE ? "Program file" : "Installed app");
         kind.getStyleClass().add("app-chip-kind");
         Button launch = Ui.iconButton(Icons.PLAY, "Launch " + appEntry.name());
         launch.getStyleClass().add("icon-button-on-dark");
         launch.setOnAction(e -> launchApp(appEntry));
-        Button remove = new Button("×");
+        Button remove = new Button("\u00d7");
         remove.getStyleClass().add("chip-remove");
+        remove.setTooltip(new Tooltip("Remove " + appEntry.name()));
         remove.setOnAction(e -> removeApp(room, appEntry));
-        AppGlyph glyph = new AppGlyph(32);
+        AppGlyph glyph = new AppGlyph(30);
         glyph.setApp(appEntry);
         HBox chip = new HBox(8, glyph, new VBox(1, name, kind), launch, remove);
         chip.setAlignment(Pos.CENTER_LEFT);
@@ -592,7 +624,7 @@ public class DashboardView extends BorderPane {
         }
         selectedId = id;
         passwordVisible = false;
-        render();
+        render(false);
     }
 
     private Room selected() {
@@ -604,8 +636,15 @@ public class DashboardView extends BorderPane {
 
     private void updateLivePill() {
         long live = loaded.stream().filter(room -> room.statusAt(Instant.now()) == RoomStatus.LIVE).count();
-        livePill.setText(live == 1 ? "1 room live" : live + " rooms live");
-        livePill.getStyleClass().setAll("live-pill", live == 0 ? "live-pill-idle" : "live-pill-on");
+        livePillLabel.setText(live == 1 ? "1 room live" : live + " rooms live");
+        livePillBox.getStyleClass().setAll("live-pill", live == 0 ? "live-pill-idle" : "live-pill-on");
+        livePillDot.setVisible(live > 0);
+        livePillDot.setManaged(live > 0);
+        if (live > 0) {
+            Motion.pulse(livePillDot);
+        } else {
+            Motion.stopPulse(livePillDot);
+        }
     }
 
     private void armBoundary() {
@@ -650,12 +689,12 @@ public class DashboardView extends BorderPane {
         updateLivePill();
         Room room = selected();
         if (room != null) {
-            panelStatus.setText(room.statusAt(now).label() + "  ·  " + formatSchedule(room));
+            panelStatus.setText(room.statusAt(now).label() + "  \u00b7  " + formatSchedule(room));
             panelStatus.getStyleClass().setAll("panel-status",
                     "status-" + room.statusAt(now).name().toLowerCase(Locale.ROOT));
         }
         if (filterChanged) {
-            renderBoard();
+            renderBoard(false);
         }
         armBoundary();
     }
@@ -724,7 +763,7 @@ public class DashboardView extends BorderPane {
 
     private void addInstalled(Room room) {
         java.util.Set<String> existing = apps.getOrDefault(room.id(), List.of()).stream()
-                .map(app -> app.launchTarget().toLowerCase(Locale.ROOT))
+                .map(entry -> entry.launchTarget().toLowerCase(Locale.ROOT))
                 .collect(java.util.stream.Collectors.toSet());
         AppPickerDialog dialog = new AppPickerDialog(existing);
         dialog.initOwner(Ui.windowOf(this));
@@ -790,14 +829,20 @@ public class DashboardView extends BorderPane {
             dot.getStyleClass().add("status-dot");
         }
         dot.getStyleClass().add("dot-" + status.name().toLowerCase(Locale.ROOT));
+        if (status == RoomStatus.LIVE) {
+            Motion.pulse(dot);
+        } else {
+            Motion.stopPulse(dot);
+        }
     }
 
     private static String formatSchedule(Room room) {
         var start = room.startsAt().atZone(ZoneId.systemDefault());
         var end = room.endsAt().atZone(ZoneId.systemDefault());
         if (start.toLocalDate().equals(end.toLocalDate())) {
-            return DAY.format(start) + "  ·  " + CLOCK.format(start) + " – " + CLOCK.format(end);
+            return DAY.format(start) + "  \u00b7  " + CLOCK.format(start) + " \u2013 " + CLOCK.format(end);
         }
-        return DAY.format(start) + " " + CLOCK.format(start) + "  –  " + DAY.format(end) + " " + CLOCK.format(end);
+        return DAY.format(start) + " " + CLOCK.format(start) + "  \u2013  " + DAY.format(end) + " "
+                + CLOCK.format(end);
     }
 }

@@ -2,8 +2,8 @@ package com.examworkspace.ui;
 
 import com.examworkspace.ExamWorkspaceApp;
 import com.examworkspace.apps.AppLauncher;
+import com.examworkspace.browser.ManagedChromeLauncher;
 import com.examworkspace.browser.UrlAllowlistPolicy;
-import com.examworkspace.db.Database;
 import com.examworkspace.model.AppEntry;
 import com.examworkspace.model.Room;
 import com.examworkspace.model.Student;
@@ -15,6 +15,7 @@ import com.examworkspace.screenshare.ScreenShareClient;
 import com.examworkspace.screenshare.ScreenShareSession;
 import com.examworkspace.screenshare.ScreenShareSessionStore;
 import com.examworkspace.screenshare.ScreenShareWindow;
+import com.examworkspace.submission.SubmissionService;
 import java.awt.Desktop;
 import java.io.IOException;
 import java.net.URI;
@@ -29,8 +30,8 @@ import javafx.beans.binding.Bindings;
 import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
-import javafx.geometry.Insets;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -58,28 +59,27 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     private final ListView<AppEntry> appList = new ListView<>(visibleApps);
 
     private final StackPane mainContentStack = new StackPane();
-    private final VBox appsArea = new VBox(12);
-    private final VBox websiteArea = new VBox(14);
+    private final VBox appsArea = new VBox(10);
+    private final VBox websiteArea = new VBox(12);
     private final VBox emptyAppsArea;
 
     private final Label subtitle = new Label();
     private final Label selectionLabel = new Label();
-    private final TextField search = Ui.searchField("Search allowed apps");
-
-    private final Button showAppsBtn = new Button("Allowed Applications");
-    private final Button showWebsitesBtn = new Button("Allowed Websites & URLs");
+    private final TextField search = Ui.searchField("Search allowed apps...");
+    private final SegmentedTabs segmentTabs = new SegmentedTabs();
+    private ExamEditorPanel examEditorPanel;
 
     private UrlAllowlistPolicy currentUrlPolicy = UrlAllowlistPolicy.disabled();
 
     // Lock screen: shown the instant StudentRoomMonitor reports a lock
     private final StackPane lockOverlay = new StackPane();
+    private VBox lockCard;
     private final Label lockReasonLabel = new Label();
     private final TextField codeField = new TextField();
     private final Label codeError = new Label();
     private volatile boolean locked = false;
     private StudentRoomMonitor monitor;
     private Button leaveButton;
-    private Hyperlink crumbLink;
     private volatile boolean exitAllowed = false;
     private int wrongCodeAttempts = 0;
     private long codeLockedUntil = 0;
@@ -89,6 +89,8 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     private ScheduledExecutorService screenSharePoller;
     private ScreenShareSession currentShareSession;
 
+    private SubmissionPanel submissionPanel;
+
     public StudentRoomView(ExamWorkspaceApp app, Room room, Student student) {
         super(app, student, room.name());
         this.app = app;
@@ -97,7 +99,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         this.student = student;
 
         Hyperlink crumb = new Hyperlink("Available rooms");
-        this.crumbLink = crumb;
         crumb.setOnAction(e -> {
             if (!exitAllowed) {
                 Ui.toast(this, "The teacher has not allowed students to exit the exam workspace yet.", false);
@@ -117,15 +118,15 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         title.getStyleClass().add("page-title");
         subtitle.getStyleClass().add("page-subtitle");
 
-        Label roomCodeChip = new Label("Room: " + room.roomCode());
-        roomCodeChip.setStyle("-fx-background-color: rgba(59, 108, 255, 0.18); -fx-text-fill: #93c5fd; "
-                + "-fx-font-weight: bold; -fx-padding: 4 10; -fx-background-radius: 12; -fx-font-size: 11.5px;");
+        Label roomCodeChip = new Label(room.roomCode());
+        roomCodeChip.getStyleClass().add("room-code-pill");
 
         search.textProperty().addListener((obs, old, text) -> applyFilter(text));
 
-        leaveButton = new Button("Leave room");
-        leaveButton.getStyleClass().add("quiet");
+        leaveButton = new Button("Leave room", Icons.of(Icons.LOCK, 14));
+        leaveButton.getStyleClass().addAll("quiet", "sm");
         leaveButton.setDisable(true);
+        Motion.press(leaveButton);
         leaveButton.setOnAction(e -> {
             if (!exitAllowed) {
                 Ui.toast(this, "The teacher has not allowed students to exit the exam workspace yet.", false);
@@ -139,41 +140,40 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         titleBox.setAlignment(Pos.CENTER_LEFT);
 
         HBox header = new HBox(12,
-                new VBox(4, breadcrumb, titleBox, subtitle), Ui.spacer(), search, leaveButton);
+                new VBox(3, breadcrumb, titleBox, subtitle), Ui.spacer(), search, leaveButton);
         header.setAlignment(Pos.CENTER_LEFT);
         header.getStyleClass().add("page-header");
 
         emptyAppsArea = Ui.emptyState(Icons.APPS, "No apps allowed yet",
                 "Your teacher has not added any programs to this room. Check back once they finish setup.");
 
-        // Segmented Tabs: [ Allowed Applications ] [ Allowed Websites & URLs ]
-        showAppsBtn.getStyleClass().add("primary");
-        showWebsitesBtn.getStyleClass().add("quiet");
+        // Secure in-app exam editor
+        examEditorPanel = new ExamEditorPanel(room, studentDisplayName(),
+                student != null && student.username() != null ? student.username() : "");
 
-        showAppsBtn.setOnAction(e -> {
-            showAppsBtn.getStyleClass().removeAll("primary", "quiet");
-            showAppsBtn.getStyleClass().add("primary");
-            showWebsitesBtn.getStyleClass().removeAll("primary", "quiet");
-            showWebsitesBtn.getStyleClass().add("quiet");
-            mainContentStack.getChildren().setAll(apps.isEmpty() ? emptyAppsArea : appsArea);
-            search.setVisible(!apps.isEmpty());
-            search.setManaged(!apps.isEmpty());
+        // Animated Segmented Tabs
+        segmentTabs.addTab("apps", "Allowed Applications", Icons.APPS);
+        segmentTabs.addTab("websites", "Allowed Websites", Icons.GLOBE);
+        segmentTabs.addTab("editor", "Answer Sheet & Editor", Icons.EDIT_DOC);
+        segmentTabs.setOnSelect((idx, dir) -> {
+            Node target;
+            if (idx == 0) {
+                target = apps.isEmpty() ? emptyAppsArea : appsArea;
+                search.setVisible(!apps.isEmpty());
+                search.setManaged(!apps.isEmpty());
+            } else if (idx == 1) {
+                renderWebsiteSection();
+                target = websiteArea;
+                search.setVisible(false);
+                search.setManaged(false);
+            } else {
+                target = examEditorPanel;
+                search.setVisible(false);
+                search.setManaged(false);
+            }
+            mainContentStack.getChildren().setAll(target);
+            Motion.tabSwitch(target, dir);
         });
-
-        showWebsitesBtn.setOnAction(e -> {
-            showWebsitesBtn.getStyleClass().removeAll("primary", "quiet");
-            showWebsitesBtn.getStyleClass().add("primary");
-            showAppsBtn.getStyleClass().removeAll("primary", "quiet");
-            showAppsBtn.getStyleClass().add("quiet");
-            renderWebsiteSection();
-            mainContentStack.getChildren().setAll(websiteArea);
-            search.setVisible(false);
-            search.setManaged(false);
-        });
-
-        HBox segmentBar = new HBox(8, showAppsBtn, showWebsitesBtn);
-        segmentBar.setAlignment(Pos.CENTER_LEFT);
-        segmentBar.setPadding(new Insets(2, 0, 8, 0));
 
         // Apps List setup
         appList.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
@@ -183,7 +183,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         VBox.setVgrow(appList, Priority.ALWAYS);
 
         selectionLabel.getStyleClass().add("selection-count");
-        Button launchSelected = new Button("Launch", Icons.of(Icons.PLAY, 15));
+        Button launchSelected = Ui.primaryButton("Launch", Icons.PLAY);
         launchSelected.getStyleClass().add("sm");
         launchSelected.setOnAction(e -> launch(List.copyOf(appList.getSelectionModel().getSelectedItems())));
 
@@ -199,10 +199,9 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                 });
 
         appsArea.getChildren().setAll(appList, selectionBar);
-
         mainContentStack.getChildren().setAll(appsArea);
 
-        VBox fullContent = new VBox(8, segmentBar, mainContentStack);
+        VBox fullContent = new VBox(12, segmentTabs, mainContentStack);
         VBox.setVgrow(mainContentStack, Priority.ALWAYS);
 
         buildLockOverlay();
@@ -234,6 +233,8 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                 stopAppListRefresh();
                 stopLockPolling();
                 stopScreenSharePolling();
+                if (examEditorPanel != null) examEditorPanel.stop();
+                if (submissionPanel != null) submissionPanel.stopRefresh();
                 leaveRoom();
             }
         });
@@ -246,6 +247,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     @Override
     public void leaveRoom() {
         rooms.leave(room.id());
+        SubmissionService.cleanupStudentLocalWorkspace(room.roomCode(), studentDisplayName());
     }
 
     private ScheduledExecutorService appListRefresher;
@@ -270,7 +272,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                     if (loadedPolicy != null && !loadedPolicy.equals(currentUrlPolicy)) {
                         currentUrlPolicy = loadedPolicy;
                         updateSubtitle();
-                        if (mainContentStack.getChildren().contains(websiteArea)) {
+                        if (segmentTabs.getSelectedIndex() == 1) {
                             renderWebsiteSection();
                         }
                     }
@@ -309,9 +311,9 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
 
     private void applyLoadedApps(List<AppEntry> loaded) {
         apps.setAll(loaded);
-        showAppsBtn.setText("Allowed Applications (" + loaded.size() + ")");
+        segmentTabs.setBadge(0, String.valueOf(loaded.size()), false);
         updateSubtitle();
-        if (!mainContentStack.getChildren().contains(websiteArea)) {
+        if (segmentTabs.getSelectedIndex() == 0) {
             boolean isEmpty = loaded.isEmpty();
             mainContentStack.getChildren().setAll(isEmpty ? emptyAppsArea : appsArea);
             search.setVisible(!isEmpty);
@@ -328,10 +330,10 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             int ruleCount = currentUrlPolicy.rules().size();
             webText = ruleCount == 1 ? "1 website allowed (Restrictions Active)"
                     : ruleCount + " websites allowed (Restrictions Active)";
-            showWebsitesBtn.setText("Allowed Websites & URLs (" + ruleCount + ")");
+            segmentTabs.setBadge(1, String.valueOf(ruleCount), false);
         } else {
             webText = "Open Web Access (No site restrictions)";
-            showWebsitesBtn.setText("Allowed Websites & URLs (Open)");
+            segmentTabs.setBadge(1, "Open", false);
         }
         subtitle.setText(appText + "  \u00b7  " + webText);
     }
@@ -342,60 +344,53 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         websiteArea.getChildren().clear();
 
         if (currentUrlPolicy == null || !currentUrlPolicy.enabled()) {
-            VBox openBox = new VBox(10);
-            openBox.setPadding(new Insets(24));
-            openBox.setStyle("-fx-background-color: rgba(30, 41, 69, 0.7); -fx-background-radius: 12; "
-                    + "-fx-border-color: rgba(255, 255, 255, 0.1); -fx-border-radius: 12;");
-
-            Label head = new Label("\uD83C\uDF10 General Web Browsing Allowed");
-            head.setStyle("-fx-font-size: 16px; -fx-font-weight: bold; -fx-text-fill: #93c5fd;");
+            HBox headRow = new HBox(9, Icons.of(Icons.GLOBE, 18, "icon-accent"), new Label("General Web Browsing Allowed"));
+            headRow.setAlignment(Pos.CENTER_LEFT);
+            ((Label) headRow.getChildren().get(1)).getStyleClass().add("panel-title");
 
             Label desc = new Label("The teacher has not placed URL restrictions on this room. "
-                    + "If web browsers (Chrome, Edge, Firefox, etc.) are in your allowed apps list, you can freely browse the web.");
+                    + "If web browsers (Chrome, Edge, Firefox, etc.) are in your allowed apps list, you can browse the web.");
             desc.setWrapText(true);
-            desc.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 13px;");
+            desc.getStyleClass().add("panel-subtitle");
 
-            openBox.getChildren().setAll(head, desc);
+            VBox openBox = new VBox(8, headRow, desc);
+            openBox.getStyleClass().add("policy-banner-open");
             websiteArea.getChildren().add(openBox);
             return;
         }
 
-        // Policy is active
-        VBox banner = new VBox(6);
-        banner.setPadding(new Insets(16, 20, 16, 20));
-        banner.setStyle("-fx-background-color: rgba(21, 128, 61, 0.15); -fx-background-radius: 12; "
-                + "-fx-border-color: rgba(34, 197, 94, 0.35); -fx-border-radius: 12;");
-
-        Label badge = new Label("\uD83D\uDD12 WEBSITE ALLOWLIST ENFORCED");
-        badge.setStyle("-fx-font-weight: bold; -fx-text-fill: #4ade80; -fx-font-size: 13px;");
+        HBox badgeRow = new HBox(8, Icons.of(Icons.SHIELD, 15, "icon-success"), new Label("WEBSITE ALLOWLIST ENFORCED"));
+        badgeRow.setAlignment(Pos.CENTER_LEFT);
+        ((Label) badgeRow.getChildren().get(1)).getStyleClass().add("status-text-ok");
 
         Label explanation = new Label("You are ONLY permitted to open the approved websites listed below in your browser. "
                 + "Navigating to any other website is detected immediately and will lock your workspace.");
         explanation.setWrapText(true);
-        explanation.setStyle("-fx-text-fill: #dcfce7; -fx-font-size: 12.5px;");
+        explanation.getStyleClass().add("panel-subtitle");
 
-        banner.getChildren().setAll(badge, explanation);
+        VBox banner = new VBox(6, badgeRow, explanation);
+        banner.getStyleClass().add("policy-banner-enforced");
         websiteArea.getChildren().add(banner);
 
         List<UrlAllowlistPolicy.Rule> rules = currentUrlPolicy.rules();
         if (rules.isEmpty()) {
-            VBox noRules = new VBox(10);
-            noRules.setPadding(new Insets(20));
-            noRules.setStyle("-fx-background-color: rgba(180, 83, 9, 0.15); -fx-background-radius: 10; "
-                    + "-fx-border-color: rgba(245, 158, 11, 0.3); -fx-border-radius: 10;");
-            Label warnHead = new Label("\u26A0\uFE0F All external websites are currently blocked");
-            warnHead.setStyle("-fx-font-weight: bold; -fx-text-fill: #fbbf24; -fx-font-size: 14px;");
+            HBox warnRow = new HBox(8, Icons.of(Icons.WARNING, 16, "icon-warn"), new Label("All external websites are currently blocked"));
+            warnRow.setAlignment(Pos.CENTER_LEFT);
+            ((Label) warnRow.getChildren().get(1)).getStyleClass().add("status-text-warn");
+
             Label warnMsg = new Label("The website allowlist is active, but no websites have been added by your teacher yet. "
-                    + "All web surfing will trigger a violation until the teacher adds permitted websites.");
+                    + "All web surfing will trigger a violation until permitted websites are added.");
             warnMsg.setWrapText(true);
-            warnMsg.setStyle("-fx-text-fill: #fde68a; -fx-font-size: 12.5px;");
-            noRules.getChildren().setAll(warnHead, warnMsg);
+            warnMsg.getStyleClass().add("panel-subtitle");
+
+            VBox noRules = new VBox(8, warnRow, warnMsg);
+            noRules.getStyleClass().add("policy-banner-warn");
             websiteArea.getChildren().add(noRules);
             return;
         }
 
-        Label listHeading = new Label("Approved Websites (" + rules.size() + ")");
-        listHeading.setStyle("-fx-font-size: 14px; -fx-font-weight: bold; -fx-text-fill: #e2e8f0;");
+        Label listHeading = new Label("APPROVED WEBSITES (" + rules.size() + ")");
+        listHeading.getStyleClass().add("section-heading");
         websiteArea.getChildren().add(listHeading);
 
         VBox cards = new VBox(8);
@@ -405,7 +400,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
 
         ScrollPane scroll = new ScrollPane(cards);
         scroll.setFitToWidth(true);
-        scroll.setStyle("-fx-background-color: transparent; -fx-background: transparent; -fx-border-color: transparent;");
+        scroll.getStyleClass().add("edge-to-edge");
         VBox.setVgrow(scroll, Priority.ALWAYS);
 
         websiteArea.getChildren().add(scroll);
@@ -418,11 +413,11 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             displayUrl = "https://" + displayUrl;
         }
 
-        Label icon = new Label("\uD83C\uDF10");
-        icon.setStyle("-fx-font-size: 22px;");
+        StackPane iconTile = new StackPane(Icons.of(Icons.GLOBE, 16, "icon-accent"));
+        iconTile.getStyleClass().add("hero-feature-icon");
 
         Label hostLabel = new Label(match);
-        hostLabel.setStyle("-fx-font-weight: bold; -fx-font-size: 14px; -fx-text-fill: #f8fafc;");
+        hostLabel.getStyleClass().add("cell-title");
 
         String typeDesc;
         String chipText;
@@ -450,22 +445,18 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         }
 
         Label descLabel = new Label(typeDesc);
-        descLabel.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 11.5px;");
+        descLabel.getStyleClass().add("cell-subtitle");
 
         VBox details = new VBox(2, hostLabel, descLabel);
         HBox.setHgrow(details, Priority.ALWAYS);
 
         Label chip = new Label(chipText);
-        chip.setStyle("-fx-background-color: rgba(59, 108, 255, 0.2); -fx-text-fill: #bfdbfe; "
-                + "-fx-padding: 3 8; -fx-background-radius: 8; -fx-font-size: 11px;");
+        chip.getStyleClass().addAll("chip", "chip-accent");
 
         final String finalTarget = displayUrl;
-        Button openBtn = new Button("Open", Icons.of(Icons.CHEVRON_RIGHT, 13));
-        openBtn.getStyleClass().addAll("primary", "sm");
-        openBtn.setOnAction(e -> openUrlInBrowser(finalTarget));
-
-        Button copyBtn = new Button("Copy", Icons.of(Icons.FILE, 13));
-        copyBtn.getStyleClass().add("sm");
+        Button copyBtn = new Button("Copy", Icons.of(Icons.COPY, 13));
+        copyBtn.getStyleClass().addAll("quiet", "sm");
+        Motion.press(copyBtn);
         copyBtn.setOnAction(e -> {
             ClipboardContent content = new ClipboardContent();
             content.putString(finalTarget);
@@ -473,22 +464,27 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             Ui.toast(this, "Copied URL to clipboard: " + finalTarget, true);
         });
 
-        HBox card = new HBox(12, icon, details, chip, copyBtn, openBtn);
+        Button openBtn = Ui.primaryButton("Open", Icons.CHEVRON_RIGHT);
+        openBtn.getStyleClass().add("sm");
+        openBtn.setOnAction(e -> openUrlInBrowser(finalTarget));
+
+        HBox card = new HBox(12, iconTile, details, chip, copyBtn, openBtn);
         card.setAlignment(Pos.CENTER_LEFT);
-        card.setPadding(new Insets(12, 16, 12, 16));
-        card.setStyle("-fx-background-color: rgba(255, 255, 255, 0.05); -fx-background-radius: 10; "
-                + "-fx-border-color: rgba(255, 255, 255, 0.08); -fx-border-radius: 10;");
+        card.getStyleClass().add("website-card");
         return card;
     }
 
     private void openUrlInBrowser(String url) {
         try {
-            if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
-                Desktop.getDesktop().browse(new URI(url));
-            } else {
-                new ProcessBuilder("cmd", "/c", "start", "", url).start();
+            boolean opened = ManagedChromeLauncher.openSecureExamUrl(url);
+            if (!opened) {
+                if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
+                    Desktop.getDesktop().browse(new URI(url));
+                } else {
+                    new ProcessBuilder("cmd", "/c", "start", "", url).start();
+                }
             }
-            Ui.toast(this, "Opening " + url + " in your browser", true);
+            Ui.toast(this, "Opening " + url + " in secured exam browser", true);
         } catch (Exception ex) {
             Ui.toast(this, "Could not open browser: " + ex.getMessage(), false);
         }
@@ -497,64 +493,57 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     // ── Lock Screen Overlay ──────────────────────────────────────────────────
 
     private void buildLockOverlay() {
-        Label icon = new Label("\uD83D\uDD12");
-        icon.setStyle("-fx-font-size: 52px; -fx-effect: dropshadow(gaussian, rgba(239, 68, 68, 0.6), 20, 0, 0, 2);");
+        StackPane iconBadge = new StackPane(Icons.of(Icons.LOCK, 26, "icon-danger"));
+        iconBadge.getStyleClass().add("lock-icon-badge");
 
         Label heading = new Label("Workspace Locked");
-        heading.setStyle("-fx-font-size: 26px; -fx-font-weight: 800; -fx-text-fill: #f8fafc; -fx-effect: dropshadow(gaussian, rgba(239, 68, 68, 0.35), 18, 0, 0, 3);");
+        heading.getStyleClass().add("lock-title");
 
         lockReasonLabel.setWrapText(true);
-        lockReasonLabel.setMaxWidth(460);
-        lockReasonLabel.setStyle("-fx-text-fill: #fca5a5; -fx-font-weight: 700; -fx-font-size: 13.5px; "
-                + "-fx-background-color: rgba(239, 68, 68, 0.14); -fx-padding: 10 16; -fx-background-radius: 12; "
-                + "-fx-border-color: rgba(239, 68, 68, 0.35); -fx-border-radius: 12;");
+        lockReasonLabel.setMaxWidth(450);
+        lockReasonLabel.getStyleClass().add("lock-reason-box");
         lockReasonLabel.setAlignment(Pos.CENTER);
 
-        Label ssNotice = new Label("\uD83D\uDCF8 Evidence recorded: A screenshot was delivered to your teacher's Live Monitor.");
+        Label ssNotice = new Label("Evidence recorded: a screenshot was delivered to your teacher's Live Monitor.");
         ssNotice.setWrapText(true);
         ssNotice.setMaxWidth(440);
         ssNotice.setAlignment(Pos.CENTER);
-        ssNotice.setStyle("-fx-text-fill: #94a3b8; -fx-font-size: 12px; -fx-font-style: italic;");
+        ssNotice.getStyleClass().add("cred-note");
 
         Label waiting = new Label("Ask your teacher to unlock your workspace remotely,\n"
-                + "or ask your teacher for your unique 6-character unlock code.");
+                + "or enter the unique 6-character unlock code provided by your teacher.");
         waiting.setWrapText(true);
         waiting.setMaxWidth(440);
         waiting.setAlignment(Pos.CENTER);
-        waiting.setStyle("-fx-text-fill: #cbd5e1; -fx-font-size: 12.5px;");
+        waiting.getStyleClass().add("panel-subtitle");
 
         codeField.setPromptText("Enter 6-character unlock code");
-        codeField.setMaxWidth(280);
+        codeField.setMaxWidth(270);
         codeField.setAlignment(Pos.CENTER);
-        codeField.setStyle("-fx-font-size: 14.5px; -fx-font-family: 'Cascadia Code', Consolas, monospace; -fx-padding: 10 16; "
-                + "-fx-background-radius: 14; -fx-background-color: rgba(15, 23, 42, 0.75); -fx-text-fill: #ffffff; "
-                + "-fx-border-color: rgba(239, 68, 68, 0.4); -fx-border-radius: 14;");
+        codeField.getStyleClass().add("lock-code-field");
 
-        codeError.setStyle("-fx-text-fill: #f87171; -fx-font-weight: bold; -fx-font-size: 12px;");
+        codeError.getStyleClass().add("error-label");
         codeError.setWrapText(true);
         codeError.setMaxWidth(380);
         codeError.setVisible(false);
+        codeError.managedProperty().bind(codeError.visibleProperty());
 
-        Button submit = new Button("Unlock Workspace");
-        submit.getStyleClass().add("primary");
-        submit.setStyle("-fx-font-size: 14px; -fx-padding: 10 26; -fx-background-radius: 14; "
-                + "-fx-background-color: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%); -fx-text-fill: white; -fx-font-weight: 700; "
-                + "-fx-effect: dropshadow(gaussian, rgba(239, 68, 68, 0.45), 14, 0, 0, 4); -fx-cursor: hand;");
+        Button submit = new Button("Unlock Workspace", Icons.of(Icons.UNLOCK, 15, "icon-on-danger"));
+        submit.getStyleClass().addAll("danger-solid", "lg");
         submit.setDefaultButton(true);
+        Motion.press(submit);
         submit.setOnAction(e -> submitUnlockCode());
         codeField.setOnAction(e -> submitUnlockCode());
 
-        VBox box = new VBox(15, icon, heading, lockReasonLabel, ssNotice, waiting, codeField, submit, codeError);
-        box.setAlignment(Pos.CENTER);
-        box.setMaxWidth(520);
-        box.setPadding(new Insets(38, 36, 38, 36));
-        box.setStyle("-fx-background-color: linear-gradient(180deg, #151d38 0%, #0c1224 100%); -fx-background-radius: 24; "
-                + "-fx-border-color: rgba(239, 68, 68, 0.45); -fx-border-width: 1.5; -fx-border-radius: 24; "
-                + "-fx-effect: dropshadow(gaussian, rgba(239, 68, 68, 0.22), 36, 0, 0, 12);");
+        lockCard = new VBox(14, iconBadge, heading, lockReasonLabel, ssNotice, waiting, codeField, submit, codeError);
+        lockCard.setAlignment(Pos.CENTER);
+        lockCard.setMaxWidth(500);
+        lockCard.setMaxHeight(VBox.USE_PREF_SIZE);
+        lockCard.getStyleClass().add("lock-card");
 
-        lockOverlay.getChildren().setAll(box);
+        lockOverlay.getChildren().setAll(lockCard);
         lockOverlay.setAlignment(Pos.CENTER);
-        lockOverlay.setStyle("-fx-background-color: rgba(6, 10, 20, 0.95);");
+        lockOverlay.getStyleClass().add("lock-overlay");
         lockOverlay.setFocusTraversable(true);
         lockOverlay.setOnMouseClicked(javafx.event.Event::consume);
         lockOverlay.setVisible(false);
@@ -587,10 +576,13 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         codeError.setVisible(false);
         lockOverlay.setVisible(true);
         lockOverlay.setManaged(true);
+        if (lockCard != null) {
+            Motion.modalEnter(lockCard);
+        }
         if (leaveButton != null) {
             leaveButton.setDisable(true);
         }
-        Platform.runLater(lockOverlay::requestFocus);
+        Platform.runLater(codeField::requestFocus);
     }
 
     private void hideLockOverlay() {
@@ -598,7 +590,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         if (monitor != null) {
             monitor.setLocked(false);
         }
-        // Bug 5 fix: always reset error state so no stale "invalid code" message lingers
         codeError.setVisible(false);
         codeError.setText("");
         codeField.clear();
@@ -617,12 +608,14 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             long secondsLeft = (codeLockedUntil - now + 999) / 1000;
             codeError.setText("Too many wrong attempts. Try again in " + secondsLeft + "s.");
             codeError.setVisible(true);
+            Motion.shake(lockCard);
             return;
         }
         String entered = codeField.getText() == null ? "" : codeField.getText().trim();
         if (entered.isBlank()) {
             codeError.setText("Please enter the code from your teacher.");
             codeError.setVisible(true);
+            Motion.shake(lockCard);
             return;
         }
 
@@ -635,7 +628,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                 ok = false;
             }
 
-            // Fallback for offline / in-person teacher unlock using local 6-character code
             if (!ok) {
                 if (LockStore.checkLocalUnlockCode(room.id(), studentDisplayName(), entered)) {
                     ok = true;
@@ -662,6 +654,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                         codeError.setText("Invalid code or password. Please verify with your teacher.");
                     }
                     codeError.setVisible(true);
+                    Motion.shake(lockCard);
                     codeField.clear();
                     codeField.requestFocus();
                 }
@@ -683,15 +676,15 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             return t;
         });
         lockPoller.scheduleWithFixedDelay(() -> {
+            try { rooms.heartbeat(room.id(), studentDisplayName()); } catch (Exception ignored) {}
             try {
-                rooms.heartbeat(room.id(), studentDisplayName());
-
                 boolean currentExit = rooms.isExitAllowed(room.id());
                 if (currentExit != exitAllowed) {
                     exitAllowed = currentExit;
                     Platform.runLater(() -> {
                         if (leaveButton != null && !locked) {
                             leaveButton.setDisable(!exitAllowed);
+                            leaveButton.setGraphic(Icons.of(exitAllowed ? Icons.LOGOUT : Icons.LOCK, 14));
                         }
                         if (exitAllowed) {
                             app.exitExamLockdown();
@@ -704,9 +697,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                 }
 
                 java.util.Optional<LockStore.LockedStudent> lock = LockStore.findLock(room.id(), studentDisplayName());
-                // Bug 1 fix: stillLocked is determined by DB only (teacher's JVM writes DB).
-                // hasLocalLock() is only for initial detection — NOT for keeping the lock alive
-                // after the teacher has removed it from DB.
                 boolean stillLocked = lock.isPresent();
                 if (!locked && stillLocked) {
                     String reason = (lock.isPresent() && lock.get().reason() != null && !lock.get().reason().isBlank())
@@ -714,7 +704,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                             : "an unapproved application or website";
                     Platform.runLater(() -> showLockOverlay(reason));
                 } else if (locked && !stillLocked) {
-                    // Clear local lock so next heartbeat cycle stays clean
                     LockStore.clearLocalLock(room.id(), studentDisplayName());
                     Platform.runLater(() -> {
                         hideLockOverlay();
@@ -726,7 +715,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                     Platform.runLater(() -> showLockOverlay("an unapproved application or website"));
                 }
             }
-        }, 2, 2, TimeUnit.SECONDS);
+        }, 0, 2, TimeUnit.SECONDS);
     }
 
     private void stopLockPolling() {
@@ -739,7 +728,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     private void launch(List<AppEntry> chosen) {
         for (AppEntry entry : chosen) {
             if (!AppLauncher.isAvailable(entry)) {
-                Ui.toast(this, "“" + entry.name() + "” is allowed for this room, but is not installed on this PC. Please contact your supervisor if you need it.", false);
+                Ui.toast(this, "\u201c" + entry.name() + "\u201d is allowed for this room, but is not installed on this PC. Please contact your supervisor if you need it.", false);
                 return;
             }
             try {
@@ -756,7 +745,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
 
     private final class AppRow extends ListCell<AppEntry> {
 
-        private final AppGlyph glyph = new AppGlyph(36);
+        private final AppGlyph glyph = new AppGlyph(34);
         private final Label name = new Label();
         private final Label target = new Label();
         private final Label kind = new Label();
@@ -797,13 +786,14 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
             name.setText(app.name());
             target.setText(app.launchTarget());
             boolean available = AppLauncher.isAvailable(app);
+            kind.getStyleClass().removeAll("chip-success", "chip-danger");
             if (available) {
                 kind.setText(app.targetType() == AppEntry.TargetType.EXECUTABLE ? "Ready to launch" : "Installed app");
-                kind.setStyle("-fx-background-color: rgba(34, 197, 94, 0.18); -fx-text-fill: #86efac; -fx-padding: 3 8; -fx-background-radius: 6; -fx-font-size: 11px;");
+                kind.getStyleClass().add("chip-success");
                 launch.setDisable(false);
             } else {
                 kind.setText("Not installed on this PC");
-                kind.setStyle("-fx-background-color: rgba(239, 68, 68, 0.2); -fx-text-fill: #fca5a5; -fx-padding: 3 8; -fx-background-radius: 6; -fx-font-size: 11px;");
+                kind.getStyleClass().add("chip-danger");
                 launch.setDisable(true);
             }
             setGraphic(box);

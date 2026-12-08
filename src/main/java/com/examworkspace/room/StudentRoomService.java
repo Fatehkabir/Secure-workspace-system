@@ -192,7 +192,7 @@ public class StudentRoomService {
                 }
             }
 
-            long now = System.currentTimeMillis();
+            long now = Database.currentDbTime(conn);
             if (existingMemberId != null) {
                 try (PreparedStatement update = conn.prepareStatement("""
                         UPDATE room_members
@@ -280,8 +280,8 @@ public class StudentRoomService {
         }
         try (Connection conn = Database.connect();
              PreparedStatement ps = conn.prepareStatement(
-                     "UPDATE room_members SET last_seen_at = ? WHERE room_id = ? AND LOWER(display_name) = LOWER(?) AND left_at IS NULL")) {
-            ps.setLong(1, System.currentTimeMillis());
+                     "UPDATE room_members SET last_seen_at = ?, left_at = NULL WHERE room_id = ? AND LOWER(display_name) = LOWER(?)")) {
+            ps.setLong(1, Database.currentDbTime(conn));
             ps.setLong(2, roomId);
             ps.setString(3, displayName);
             ps.executeUpdate();

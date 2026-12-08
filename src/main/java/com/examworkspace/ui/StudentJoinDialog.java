@@ -1,5 +1,6 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.model.JoinableRoom;
 import com.examworkspace.model.Room;
 import com.examworkspace.model.Student;
@@ -13,7 +14,6 @@ import javafx.scene.control.ButtonBar;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
-import javafx.scene.control.PasswordField;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 
@@ -38,12 +38,11 @@ final class StudentJoinDialog {
 
         TextField roll = new TextField();
         roll.setPromptText("Optional (defaults to your name)");
-        PasswordField password = new PasswordField();
-        password.setPromptText("Room password from your teacher");
+        PasswordBox password = new PasswordBox("Room password from your teacher");
 
         Dialog<JoinResult> dialog = new Dialog<>();
         dialog.initOwner(Ui.windowOf(owner));
-        dialog.setTitle("Join room");
+        dialog.setTitle(AppInfo.NAME + " \u2014 Join room");
         dialog.setResizable(false);
         Theme.applyTo(dialog.getDialogPane());
         dialog.getDialogPane().setHeaderText(null);
@@ -62,21 +61,23 @@ final class StudentJoinDialog {
         error.setVisible(false);
         error.managedProperty().bind(error.visibleProperty());
 
-        VBox content = new VBox(16,
-                new VBox(6, heading, body),
-                new VBox(14,
+        VBox content = new VBox(15,
+                new VBox(5, heading, body),
+                new VBox(12,
                         Ui.field("Your Name / Username", nameField),
                         Ui.field("Roll number (optional)", roll),
                         Ui.field("Room password", password)),
                 error);
         content.getStyleClass().add("dialog-content");
         content.setAlignment(Pos.CENTER_LEFT);
+        content.setPrefWidth(440);
         dialog.getDialogPane().setContent(content);
 
         ButtonType confirm = new ButtonType("Join room", ButtonBar.ButtonData.OK_DONE);
         dialog.getDialogPane().getButtonTypes().addAll(ButtonType.CANCEL, confirm);
         Button confirmButton = (Button) dialog.getDialogPane().lookupButton(confirm);
         confirmButton.getStyleClass().add("primary");
+        Motion.press(confirmButton);
 
         final JoinResult[] value = new JoinResult[1];
         confirmButton.addEventFilter(ActionEvent.ACTION, event -> {
@@ -84,6 +85,7 @@ final class StudentJoinDialog {
             if (enteredName.isEmpty()) {
                 error.setText("Enter your name / username.");
                 error.setVisible(true);
+                Motion.shake(error);
                 nameField.requestFocus();
                 event.consume();
                 return;
@@ -102,13 +104,14 @@ final class StudentJoinDialog {
             } catch (RoomService.RoomException ex) {
                 error.setText(ex.getMessage());
                 error.setVisible(true);
+                Motion.shake(error);
                 password.clear();
                 if (ex.getMessage() != null && ex.getMessage().toLowerCase().contains("name")) {
                     nameField.requestFocus();
                 } else if (ex.getMessage() != null && ex.getMessage().toLowerCase().contains("roll")) {
                     roll.requestFocus();
                 } else {
-                    password.requestFocus();
+                    password.focusField();
                 }
                 event.consume();
             }

@@ -1,5 +1,6 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import javafx.event.ActionEvent;
 import javafx.geometry.Pos;
 import javafx.scene.Node;
@@ -23,7 +24,7 @@ final class GoogleConnectDialog extends Dialog<GoogleConnectDialog.Account> {
 
     GoogleConnectDialog(Node owner) {
         initOwner(Ui.windowOf(owner));
-        setTitle("Continue with Google");
+        setTitle(AppInfo.NAME + " \u2014 Continue with Google");
         setResizable(false);
 
         Theme.applyTo(getDialogPane());
@@ -35,7 +36,7 @@ final class GoogleConnectDialog extends Dialog<GoogleConnectDialog.Account> {
         Label title = new Label("Continue with Google");
         title.getStyleClass().add("dialog-title");
         Label body = new Label("Choose the Google account you teach with. "
-                + "The next time you use this address, you come straight back into Exam Workspace.");
+                + "The next time you use this address, you come straight back into " + AppInfo.NAME + ".");
         body.getStyleClass().add("dialog-message");
         body.setWrapText(true);
         body.setMaxWidth(420);
@@ -51,24 +52,27 @@ final class GoogleConnectDialog extends Dialog<GoogleConnectDialog.Account> {
         error.setVisible(false);
         error.managedProperty().bind(error.visibleProperty());
 
-        VBox content = new VBox(16, mark, new VBox(6, title, body),
+        VBox content = new VBox(15, mark, new VBox(5, title, body),
                 Ui.field("Google email", email),
                 Ui.field("Name", name),
                 error);
         content.getStyleClass().add("dialog-content");
         content.setAlignment(Pos.CENTER_LEFT);
+        content.setPrefWidth(440);
         getDialogPane().setContent(content);
 
         ButtonType continueType = new ButtonType("Continue", ButtonBar.ButtonData.OK_DONE);
         getDialogPane().getButtonTypes().addAll(ButtonType.CANCEL, continueType);
         Button confirm = (Button) getDialogPane().lookupButton(continueType);
-        confirm.getStyleClass().add("pink");
+        confirm.getStyleClass().add("primary");
+        Motion.press(confirm);
 
         confirm.addEventFilter(ActionEvent.ACTION, event -> {
             String address = email.getText() == null ? "" : email.getText().strip().toLowerCase();
             if (!address.contains("@") || address.startsWith("@") || address.endsWith("@") || address.contains(" ")) {
                 error.setText("Enter a Google email address, for example name@gmail.com.");
                 error.setVisible(true);
+                Motion.shake(error);
                 event.consume();
                 return;
             }

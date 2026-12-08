@@ -5,8 +5,10 @@ import com.examworkspace.model.Room;
 import com.examworkspace.model.Student;
 import com.examworkspace.model.Teacher;
 import com.examworkspace.room.RoomService;
+import com.examworkspace.ui.BrandMark;
 import com.examworkspace.ui.DashboardView;
 import com.examworkspace.ui.LoginView;
+import com.examworkspace.ui.Motion;
 import com.examworkspace.ui.RegisterView;
 import com.examworkspace.ui.RoomView;
 import com.examworkspace.ui.StudentDashboardView;
@@ -16,11 +18,19 @@ import com.examworkspace.ui.StudentRegisterView;
 import com.examworkspace.ui.StudentRoomView;
 import com.examworkspace.ui.Theme;
 import com.examworkspace.ui.Ui;
-import javafx.animation.FadeTransition;
+import com.examworkspace.ui.WindowsWindowStyler;
+import javafx.animation.KeyFrame;
+import javafx.animation.KeyValue;
+import javafx.animation.PauseTransition;
+import javafx.animation.Timeline;
 import javafx.application.Application;
+import javafx.application.Platform;
 import javafx.geometry.Pos;
+import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.scene.control.Label;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
@@ -40,13 +50,6 @@ public class ExamWorkspaceApp extends Application {
 
     @Override
     public void start(Stage stage) {
-        try {
-            Database.initialize();
-            com.examworkspace.monitor.OfflineViolationQueue.startWorker();
-        } catch (Exception ex) {
-            System.err.println("Database initial connection warning: " + ex.getMessage());
-        }
-
         // Covers the window being closed outright (the X button) while a student is in a room --
         // navigating to another screen is already handled by StudentRoomView's own scene listener.
         stage.setOnCloseRequest(e -> {
@@ -59,6 +62,7 @@ public class ExamWorkspaceApp extends Application {
             if (currentView instanceof Leavable leavable) {
                 leavable.leaveRoom();
             }
+            com.examworkspace.submission.SubmissionService.cleanupAllLocalWorkspaces();
         });
 
         toastLayer.getStyleClass().add("toast-layer");
@@ -69,29 +73,94 @@ public class ExamWorkspaceApp extends Application {
 
         StackPane root = new StackPane(content, toastLayer);
         root.getStyleClass().add("app-canvas");
-        Scene scene = new Scene(root, 1180, 760);
+        Scene scene = new Scene(root, 1200, 760);
         Theme.applyTo(scene);
 
-        stage.setTitle("Exam Workspace");
+        stage.setTitle(AppInfo.WINDOW_TITLE);
         stage.setMinWidth(920);
         stage.setMinHeight(620);
         this.primaryStage = stage;
+        WindowsWindowStyler.attach(stage);
+
         stage.fullScreenProperty().addListener((obs, wasFullScreen, isFullScreen) -> {
             if (!isFullScreen && currentView instanceof StudentRoomView studentRoom && !studentRoom.canExit()) {
-                javafx.application.Platform.runLater(this::enterExamLockdown);
+                Platform.runLater(this::enterExamLockdown);
             }
         });
         stage.iconifiedProperty().addListener((obs, wasIconified, isIconified) -> {
             if (isIconified && currentView instanceof StudentRoomView studentRoom && !studentRoom.canExit()) {
-                javafx.application.Platform.runLater(() -> {
+                Platform.runLater(() -> {
                     stage.setIconified(false);
                     enterExamLockdown();
                 });
             }
         });
         stage.setScene(scene);
-        showLogin();
+
+        // Branded launch view while Database initializes off the FX thread
+        content.getChildren().setAll(buildLaunchScreen());
         stage.show();
+
+        long startedAt = System.currentTimeMillis();
+        Thread initThread = new Thread(() -> {
+            try {
+                Database.initialize();
+                com.examworkspace.monitor.OfflineViolationQueue.startWorker();
+            } catch (Exception ex) {
+                System.err.println("Database initial connection warning: " + ex.getMessage());
+            }
+            long elapsed = System.currentTimeMillis() - startedAt;
+            long remaining = Math.max(0, 480 - elapsed);
+            Platform.runLater(() -> {
+                if (remaining == 0) {
+                    showLogin();
+                } else {
+                    PauseTransition hold = new PauseTransition(Duration.millis(remaining));
+                    hold.setOnFinished(e -> showLogin());
+                    hold.play();
+                }
+            });
+        }, "keystone-startup-init");
+        initThread.setDaemon(true);
+        initThread.start();
+    }
+
+    private Parent buildLaunchScreen() {
+        Node emblem = BrandMark.tile(68);
+
+        Label title = new Label(AppInfo.NAME);
+        title.getStyleClass().add("launch-wordmark");
+
+        Label tagline = new Label(AppInfo.TAGLINE.toUpperCase());
+        tagline.getStyleClass().add("launch-tagline");
+
+        Region fill = new Region();
+        fill.getStyleClass().add("launch-bar-fill");
+        fill.setMaxHeight(4);
+        fill.setPrefHeight(4);
+        fill.setPrefWidth(0);
+
+        StackPane track = new StackPane(fill);
+        track.setAlignment(Pos.CENTER_LEFT);
+        track.getStyleClass().add("launch-bar-track");
+
+        Label status = new Label("Initializing workspace\u2026");
+        status.getStyleClass().add("launch-status");
+
+        VBox center = new VBox(12, emblem, new VBox(2, title, tagline), track, status);
+        ((VBox) center.getChildren().get(1)).setAlignment(Pos.CENTER);
+        center.setAlignment(Pos.CENTER);
+
+        StackPane launchRoot = new StackPane(center);
+        launchRoot.getStyleClass().add("launch-root");
+
+        Motion.modalEnter(center);
+        Timeline barAnim = new Timeline(
+                new KeyFrame(Duration.ZERO, new KeyValue(fill.prefWidthProperty(), 0)),
+                new KeyFrame(Duration.millis(520), new KeyValue(fill.prefWidthProperty(), 180, Motion.FLUENT_OUT))
+        );
+        barAnim.play();
+        return launchRoot;
     }
 
     public void showLogin() {
@@ -138,9 +207,16 @@ public class ExamWorkspaceApp extends Application {
             primaryStage.setFullScreen(true);
             com.examworkspace.ui.WindowsTaskbarHelper.hideTaskbar();
         }
+        // Block the Windows key / Alt+Tab / system-switch input paths, defeat
+        // touchpad gesture switching (Task View, virtual desktops), and keep the
+        // exam window in front when a shell surface (Start, Task View, desktop)
+        // grabs the foreground. All three layers are exam-lockdown-only and
+        // fully released by exitExamLockdown().
+        com.examworkspace.ui.SystemInputGuard.engage();
     }
 
     public void exitExamLockdown() {
+        com.examworkspace.ui.SystemInputGuard.release();
         if (primaryStage != null) {
             primaryStage.setFullScreen(false);
             primaryStage.setAlwaysOnTop(false);
@@ -154,10 +230,7 @@ public class ExamWorkspaceApp extends Application {
         // closing outright, when no navigation happens for that listener to react to.
         currentView = view;
         content.getChildren().setAll(view);
-        FadeTransition fade = new FadeTransition(Duration.millis(220), view);
-        fade.setFromValue(0);
-        fade.setToValue(1);
-        fade.play();
+        Motion.pageEnter(view);
     }
 
     public static void main(String[] args) {
