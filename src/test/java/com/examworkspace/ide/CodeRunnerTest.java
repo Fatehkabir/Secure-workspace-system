@@ -143,7 +143,7 @@ public class CodeRunnerTest {
 
         var subs = SubmissionService.listSubmissions(room.id());
         assertEquals(1, subs.size());
-        assertEquals("R202_Alice.py", SubmissionService.getSubmissionExportFileName(subs.getFirst()));
+        assertEquals("R202.py", SubmissionService.getSubmissionExportFileName(subs.getFirst()));
 
         String preview = SubmissionService.loadSubmissionText(subs.getFirst().id());
         assertEquals(pySource, preview);
@@ -152,7 +152,7 @@ public class CodeRunnerTest {
         try (var zis = new ZipInputStream(new ByteArrayInputStream(zip))) {
             var entry = zis.getNextEntry();
             assertNotNull(entry);
-            assertEquals("R202_Alice.py", entry.getName());
+            assertEquals("R202.py", entry.getName());
         }
 
         SubmissionService.cleanupStudentLocalWorkspace(room.roomCode(), "Alice");

@@ -402,7 +402,7 @@ public class SecureWorkspaceSystemTest {
 
         // Verify export file name is based on student roll
         String exportName = com.examworkspace.submission.SubmissionService.getSubmissionExportFileName(subs.get(0));
-        assertEquals("R101_Alice.docx", exportName);
+        assertEquals("R101.docx", exportName);
 
         // Verify Download All ZIP generation
         byte[] zipBytes = com.examworkspace.submission.SubmissionService.createSubmissionsZip(subs);
@@ -413,7 +413,7 @@ public class SecureWorkspaceSystemTest {
         try (var zis = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(zipBytes))) {
             var entry = zis.getNextEntry();
             assertNotNull(entry);
-            assertEquals("R101_Alice.docx", entry.getName());
+            assertEquals("R101.docx", entry.getName());
         }
 
         // Verify local workspace draft cleanup / garbage collection
@@ -458,5 +458,15 @@ public class SecureWorkspaceSystemTest {
             assertTrue(dbTime > 0);
             assertTrue(Math.abs(dbTime - sysTime) < 5000, "DB time should closely track host clock");
         }
+    }
+
+    @Test
+    void testMissingAppIdIsUnavailableAndThrowsOnLaunch() {
+        var missingApp = com.examworkspace.model.AppEntry.unsaved(
+                "Missing Store App",
+                "NonExistent.FakeApp_1234567890!App",
+                com.examworkspace.model.AppEntry.TargetType.APP_ID);
+        assertFalse(com.examworkspace.apps.AppLauncher.isAvailable(missingApp));
+        assertThrows(java.io.IOException.class, () -> com.examworkspace.apps.AppLauncher.launch(missingApp));
     }
 }
