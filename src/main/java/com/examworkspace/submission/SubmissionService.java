@@ -187,8 +187,8 @@ public final class SubmissionService {
     // ── Naming & File Resolution ─────────────────────────────────────────────
 
     /**
-     * Generates a descriptive filename for a submission formatted with the student's roll and name.
-     * e.g. "101_John_Doe.docx" or "101.docx" or "John_Doe.docx".
+     * Generates a descriptive filename for a submission formatted with the student's roll number
+     * (e.g. "101.docx", "2105042.py"), falling back to student name only when roll is unavailable.
      */
     public static String getSubmissionExportFileName(SubmissionRecord sub) {
         if (sub == null) return "Answer.docx";
@@ -204,9 +204,7 @@ public final class SubmissionService {
         }
 
         String base;
-        if (!roll.isEmpty() && !roll.equalsIgnoreCase(name)) {
-            base = sanitize(roll) + "_" + sanitize(name);
-        } else if (!roll.isEmpty()) {
+        if (!roll.isEmpty()) {
             base = sanitize(roll);
         } else if (!name.isEmpty()) {
             base = sanitize(name);
@@ -276,18 +274,20 @@ public final class SubmissionService {
         long now = Instant.now().toEpochMilli();
 
         try (Connection conn = Database.connect()) {
-            String checkSql = "SELECT id, resubmitted_count FROM exam_submissions " +
-                    "WHERE room_id = ? AND student_name = ?";
+            boolean hasRoll = rollNumber != null && !rollNumber.isBlank();
+            String checkSql = hasRoll
+                    ? "SELECT id, resubmitted_count FROM exam_submissions WHERE room_id = ? AND roll_number = ?"
+                    : "SELECT id, resubmitted_count FROM exam_submissions WHERE room_id = ? AND student_name = ?";
             try (PreparedStatement check = conn.prepareStatement(checkSql)) {
                 check.setLong(1, roomId);
-                check.setString(2, studentName);
+                check.setString(2, hasRoll ? rollNumber.trim() : studentName);
                 try (ResultSet rs = check.executeQuery()) {
                     if (rs.next()) {
                         long existingId = rs.getLong("id");
                         int resubCount = rs.getInt("resubmitted_count") + 1;
                         String updateSql = "UPDATE exam_submissions " +
                                 "SET file_name = ?, file_bytes = ?, file_size = ?, submitted_at = ?, " +
-                                "    resubmitted_count = ?, roll_number = ? " +
+                                "    resubmitted_count = ?, roll_number = ?, student_name = ? " +
                                 "WHERE id = ?";
                         try (PreparedStatement ps = conn.prepareStatement(updateSql)) {
                             ps.setString(1, fileName);
@@ -296,7 +296,8 @@ public final class SubmissionService {
                             ps.setLong(4, now);
                             ps.setInt(5, resubCount);
                             ps.setString(6, rollNumber);
-                            ps.setLong(7, existingId);
+                            ps.setString(7, studentName);
+                            ps.setLong(8, existingId);
                             ps.executeUpdate();
                         }
                         System.out.println("[SubmissionService] Resubmission #" + resubCount
