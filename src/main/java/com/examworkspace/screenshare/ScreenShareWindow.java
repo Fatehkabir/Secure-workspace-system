@@ -10,6 +10,8 @@ import javafx.scene.Scene;
 import javafx.scene.control.Label;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
@@ -32,7 +34,7 @@ public final class ScreenShareWindow {
     private volatile boolean receivedFirstFrame = false;
 
     public ScreenShareWindow() {
-        stage = new Stage(StageStyle.DECORATED);
+        stage = new Stage(StageStyle.UNDECORATED);
         stage.setTitle(AppInfo.NAME + " \u2014 Teacher's Screen (Live)");
         stage.setAlwaysOnTop(true);
         stage.setWidth(INIT_WIDTH);
@@ -56,12 +58,21 @@ public final class ScreenShareWindow {
         liveBadge.setAlignment(Pos.CENTER_LEFT);
         liveBadge.getStyleClass().add("broadcast-live-badge");
 
-        Label hintText = new Label("Always on top  \u00b7  Resizable");
+        Label hintText = new Label("Always on top  \u00b7  Drag bar to move");
         hintText.getStyleClass().add("cell-subtitle");
 
         HBox topBar = new HBox(12, liveBadge, hintText);
         topBar.setAlignment(Pos.CENTER_LEFT);
         topBar.getStyleClass().add("broadcast-bar");
+        final double[] dragOffset = new double[2];
+        topBar.setOnMousePressed(e -> {
+            dragOffset[0] = e.getScreenX() - stage.getX();
+            dragOffset[1] = e.getScreenY() - stage.getY();
+        });
+        topBar.setOnMouseDragged(e -> {
+            stage.setX(e.getScreenX() - dragOffset[0]);
+            stage.setY(e.getScreenY() - dragOffset[1]);
+        });
 
         statusLabel = new Label("Connecting to teacher's screen\u2026");
         statusLabel.getStyleClass().add("panel-subtitle");
@@ -74,11 +85,25 @@ public final class ScreenShareWindow {
         root.getStyleClass().add("broadcast-root");
 
         Scene scene = new Scene(root, INIT_WIDTH, INIT_HEIGHT);
+        scene.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+            KeyCode code = e.getCode();
+            if (code == KeyCode.ESCAPE || (e.isAltDown() && (code == KeyCode.F4 || code == KeyCode.SPACE))) {
+                e.consume();
+            }
+        });
         Theme.styleWindow(stage, scene);
         stage.setScene(scene);
 
-        // Prevent the student from closing the window manually while sharing
+        // Prevent the student from closing or minimizing the window while sharing
         stage.setOnCloseRequest(e -> e.consume());
+        stage.iconifiedProperty().addListener((obs, wasMin, isMin) -> {
+            if (isMin) {
+                Platform.runLater(() -> {
+                    stage.setIconified(false);
+                    stage.toFront();
+                });
+            }
+        });
     }
 
     /** Shows the window. Call on the JavaFX Application Thread. */

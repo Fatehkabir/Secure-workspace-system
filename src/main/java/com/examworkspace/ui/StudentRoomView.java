@@ -1,5 +1,6 @@
 package com.examworkspace.ui;
 
+import com.examworkspace.AppInfo;
 import com.examworkspace.ExamWorkspaceApp;
 import com.examworkspace.apps.AppLauncher;
 import com.examworkspace.browser.ManagedChromeLauncher;
@@ -8,6 +9,7 @@ import com.examworkspace.model.AppEntry;
 import com.examworkspace.model.Room;
 import com.examworkspace.model.Student;
 import com.examworkspace.monitor.LockStore;
+import com.examworkspace.monitor.SessionIdentity;
 import com.examworkspace.monitor.StudentRoomMonitor;
 import com.examworkspace.room.RoomUrlPolicyService;
 import com.examworkspace.room.StudentRoomService;
@@ -31,7 +33,9 @@ import javafx.collections.FXCollections;
 import javafx.collections.ObservableList;
 import javafx.collections.transformation.FilteredList;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Node;
+import javafx.scene.Scene;
 import javafx.scene.control.Button;
 import javafx.scene.control.Hyperlink;
 import javafx.scene.control.Label;
@@ -42,10 +46,17 @@ import javafx.scene.control.SelectionMode;
 import javafx.scene.control.TextField;
 import javafx.scene.input.Clipboard;
 import javafx.scene.input.ClipboardContent;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCombination;
+import javafx.scene.input.KeyEvent;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.Priority;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.stage.Screen;
+import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 
 public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Leavable {
 
@@ -74,6 +85,11 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     // Lock screen: shown the instant StudentRoomMonitor reports a lock
     private final StackPane lockOverlay = new StackPane();
     private VBox lockCard;
+    private Stage lockStage;
+    private final StackPane incognitoWarningOverlay = new StackPane();
+    private final Label incognitoExtLabel = new Label();
+    private final Label incognitoCountdownLabel = new Label("Time remaining: 60s");
+    private javafx.animation.Timeline incognitoCountdownTimeline;
     private final Label lockReasonLabel = new Label();
     private final TextField codeField = new TextField();
     private final Label codeError = new Label();
@@ -147,9 +163,12 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         emptyAppsArea = Ui.emptyState(Icons.APPS, "No apps allowed yet",
                 "Your teacher has not added any programs to this room. Check back once they finish setup.");
 
-        // Secure in-app exam editor
-        examEditorPanel = new ExamEditorPanel(room, studentDisplayName(),
-                student != null && student.username() != null ? student.username() : "");
+        // Secure in-app exam editor (prefer the room's recalled roll number)
+        SessionIdentity.Identity recalled = SessionIdentity.recall(room.id());
+        String resolvedRoll = (recalled != null && recalled.rollNumber() != null && !recalled.rollNumber().isBlank())
+                ? recalled.rollNumber().trim()
+                : (student != null && student.username() != null ? student.username().trim() : "");
+        examEditorPanel = new ExamEditorPanel(room, studentDisplayName(), resolvedRoll);
 
         // Animated Segmented Tabs
         segmentTabs.addTab("apps", "Allowed Applications", Icons.APPS);
@@ -205,9 +224,10 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         VBox.setVgrow(mainContentStack, Priority.ALWAYS);
 
         buildLockOverlay();
+        buildIncognitoWarningOverlay();
         checkInitialLock();
 
-        StackPane roomStack = new StackPane(fullContent, lockOverlay);
+        StackPane roomStack = new StackPane(fullContent, incognitoWarningOverlay, lockOverlay);
         setPage(header, roomStack);
         refresh();
 
@@ -219,9 +239,13 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                 message -> Platform.runLater(() -> Ui.toast(this, message, false)),
                 message -> Platform.runLater(() -> Ui.toast(this, message, false)),
                 appName -> Platform.runLater(() -> showLockOverlay(appName)));
+        this.monitor.setOnIncognitoWarning(
+                extDetail -> Platform.runLater(() -> showIncognitoWarningOverlay(extDetail)),
+                () -> Platform.runLater(this::hideIncognitoWarningOverlay));
 
         sceneProperty().addListener((obs, oldScene, newScene) -> {
             if (newScene != null) {
+                SystemInputGuard.setWorkspaceLocked(false);
                 app.enterExamLockdown();
                 monitor.start();
                 startAppListRefresh();
@@ -246,6 +270,8 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
 
     @Override
     public void leaveRoom() {
+        SystemInputGuard.setWorkspaceLocked(false);
+        closeDedicatedLockStage();
         rooms.leave(room.id());
         SubmissionService.cleanupStudentLocalWorkspace(room.roomCode(), studentDisplayName());
     }
@@ -476,6 +502,7 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
 
     private void openUrlInBrowser(String url) {
         try {
+            SystemInputGuard.allowExternalWindowTemporarily();
             boolean opened = ManagedChromeLauncher.openSecureExamUrl(url);
             if (!opened) {
                 if (Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.BROWSE)) {
@@ -491,6 +518,93 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     }
 
     // ── Lock Screen Overlay ──────────────────────────────────────────────────
+
+    private void buildIncognitoWarningOverlay() {
+        StackPane iconBadge = new StackPane(Icons.of(Icons.WARNING, 26, "icon-warn"));
+        iconBadge.getStyleClass().add("lock-icon-badge");
+
+        Label heading = new Label("Disable \"Allow in Incognito\" to Continue");
+        heading.getStyleClass().add("lock-title");
+
+        incognitoExtLabel.setWrapText(true);
+        incognitoExtLabel.setMaxWidth(460);
+        incognitoExtLabel.getStyleClass().add("lock-reason-box");
+        incognitoExtLabel.setAlignment(Pos.CENTER);
+
+        Label instructions = new Label(
+                "1. Open your browser and go to chrome://extensions (or edge://extensions).\n"
+                + "2. Click Details on the extension above and turn OFF \"Allow in Incognito\".\n"
+                + "3. Your exam will resume automatically once it is disabled.");
+        instructions.setWrapText(true);
+        instructions.setMaxWidth(460);
+        instructions.setAlignment(Pos.CENTER);
+        instructions.getStyleClass().add("panel-subtitle");
+
+        incognitoCountdownLabel.getStyleClass().add("status-text-warn");
+        incognitoCountdownLabel.setStyle("-fx-font-size: 16px; -fx-font-weight: 700;");
+
+        Button openExtBtn = Ui.primaryButton("Open Browser Extensions", Icons.GLOBE);
+        openExtBtn.setOnAction(e -> {
+            SystemInputGuard.allowExternalWindowTemporarily();
+            try {
+                String exe = ManagedChromeLauncher.resolveChromeExecutable();
+                String extUrl = (exe != null && exe.toLowerCase(Locale.ROOT).contains("msedge"))
+                        ? "edge://extensions"
+                        : "chrome://extensions";
+                new ProcessBuilder(exe != null ? exe : "chrome", extUrl).start();
+            } catch (Exception ex) {
+                Ui.toast(this, "Please open your browser manually and go to chrome://extensions", false);
+            }
+        });
+
+        VBox card = new VBox(14, iconBadge, heading, incognitoExtLabel, instructions, incognitoCountdownLabel, openExtBtn);
+        card.setAlignment(Pos.CENTER);
+        card.setMaxWidth(520);
+        card.setMaxHeight(VBox.USE_PREF_SIZE);
+        card.getStyleClass().add("lock-card");
+
+        incognitoWarningOverlay.getChildren().setAll(card);
+        incognitoWarningOverlay.setAlignment(Pos.CENTER);
+        incognitoWarningOverlay.getStyleClass().add("lock-overlay");
+        incognitoWarningOverlay.setFocusTraversable(true);
+        incognitoWarningOverlay.setOnMouseClicked(javafx.event.Event::consume);
+        incognitoWarningOverlay.setVisible(false);
+        incognitoWarningOverlay.setManaged(false);
+    }
+
+    private void showIncognitoWarningOverlay(String extDetail) {
+        if (locked) {
+            return;
+        }
+        incognitoExtLabel.setText("Detected Incognito-enabled AI extension: " + extDetail);
+        final int[] secondsLeft = {60};
+        incognitoCountdownLabel.setText("Locking workspace in 60s unless disabled...");
+        if (incognitoCountdownTimeline != null) {
+            incognitoCountdownTimeline.stop();
+        }
+        incognitoCountdownTimeline = new javafx.animation.Timeline(
+                new javafx.animation.KeyFrame(javafx.util.Duration.seconds(1), e -> {
+                    secondsLeft[0] = Math.max(0, secondsLeft[0] - 1);
+                    incognitoCountdownLabel.setText("Locking workspace in " + secondsLeft[0] + "s unless disabled...");
+                })
+        );
+        incognitoCountdownTimeline.setCycleCount(60);
+        incognitoCountdownTimeline.play();
+
+        incognitoWarningOverlay.setVisible(true);
+        incognitoWarningOverlay.setManaged(true);
+        incognitoWarningOverlay.toFront();
+    }
+
+    private void hideIncognitoWarningOverlay() {
+        if (incognitoCountdownTimeline != null) {
+            incognitoCountdownTimeline.stop();
+            incognitoCountdownTimeline = null;
+        }
+        incognitoWarningOverlay.setVisible(false);
+        incognitoWarningOverlay.setManaged(false);
+        Ui.toast(this, "Incognito extension disabled. You may continue your exam.", true);
+    }
 
     private void buildLockOverlay() {
         StackPane iconBadge = new StackPane(Icons.of(Icons.LOCK, 26, "icon-danger"));
@@ -567,10 +681,18 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     }
 
     private void showLockOverlay(String reason) {
+        if (incognitoCountdownTimeline != null) {
+            incognitoCountdownTimeline.stop();
+            incognitoCountdownTimeline = null;
+        }
+        incognitoWarningOverlay.setVisible(false);
+        incognitoWarningOverlay.setManaged(false);
         locked = true;
         if (monitor != null) {
             monitor.setLocked(true);
         }
+        SystemInputGuard.setWorkspaceLocked(true);
+        app.enterExamLockdown();
         lockReasonLabel.setText("Violation: You opened \"" + reason + "\", which is not permitted.");
         codeField.clear();
         codeError.setVisible(false);
@@ -582,7 +704,83 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         if (leaveButton != null) {
             leaveButton.setDisable(true);
         }
+        showDedicatedLockStage();
         Platform.runLater(codeField::requestFocus);
+    }
+
+    private void showDedicatedLockStage() {
+        if (lockCard == null) {
+            return;
+        }
+        if (lockStage == null) {
+            Rectangle2D bounds = Screen.getPrimary().getBounds();
+            lockStage = new Stage(StageStyle.UNDECORATED);
+            lockStage.setTitle(AppInfo.WINDOW_TITLE + " \u2014 Locked");
+            lockStage.setX(bounds.getMinX());
+            lockStage.setY(bounds.getMinY());
+            lockStage.setWidth(bounds.getWidth());
+            lockStage.setHeight(bounds.getHeight());
+            lockStage.setResizable(false);
+            lockStage.setAlwaysOnTop(true);
+            lockStage.setOnCloseRequest(javafx.event.Event::consume);
+
+            StackPane lockStageRoot = new StackPane();
+            lockStageRoot.getStyleClass().add("lock-overlay");
+            lockStageRoot.setAlignment(Pos.CENTER);
+            lockStageRoot.setFocusTraversable(true);
+            lockStageRoot.setOnMouseClicked(javafx.event.Event::consume);
+
+            Scene lockScene = new Scene(lockStageRoot, Color.web("#090d16"));
+            Theme.applyTo(lockScene);
+            lockScene.addEventFilter(KeyEvent.KEY_PRESSED, e -> {
+                KeyCode code = e.getCode();
+                if (code == KeyCode.ESCAPE || code == KeyCode.F11
+                        || (e.isAltDown() && (code == KeyCode.F4 || code == KeyCode.TAB || code == KeyCode.SPACE))
+                        || (e.isControlDown() && (code == KeyCode.W || code == KeyCode.Q))) {
+                    e.consume();
+                }
+            });
+            lockStage.setScene(lockScene);
+
+            lockStage.iconifiedProperty().addListener((obs, wasMin, isMin) -> {
+                if (isMin && locked) {
+                    Platform.runLater(() -> {
+                        if (lockStage != null && locked) {
+                            lockStage.setIconified(false);
+                            lockStage.toFront();
+                            codeField.requestFocus();
+                        }
+                    });
+                }
+            });
+        }
+        if (lockStage.getScene().getRoot() instanceof StackPane stageRoot && !stageRoot.getChildren().contains(lockCard)) {
+            lockOverlay.getChildren().remove(lockCard);
+            stageRoot.getChildren().setAll(lockCard);
+        }
+        if (!lockStage.isShowing()) {
+            lockStage.show();
+        }
+        lockStage.setIconified(false);
+        lockStage.setAlwaysOnTop(true);
+        lockStage.toFront();
+    }
+
+    private void closeDedicatedLockStage() {
+        if (lockCard != null && !lockOverlay.getChildren().contains(lockCard)) {
+            if (lockStage != null && lockStage.getScene().getRoot() instanceof StackPane stageRoot) {
+                stageRoot.getChildren().remove(lockCard);
+            }
+            lockOverlay.getChildren().setAll(lockCard);
+        }
+        if (lockStage != null) {
+            try {
+                lockStage.setFullScreen(false);
+                lockStage.close();
+            } catch (Throwable ignored) {
+            }
+            lockStage = null;
+        }
     }
 
     private void hideLockOverlay() {
@@ -590,6 +788,8 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         if (monitor != null) {
             monitor.setLocked(false);
         }
+        SystemInputGuard.setWorkspaceLocked(false);
+        closeDedicatedLockStage();
         codeError.setVisible(false);
         codeError.setText("");
         codeField.clear();
@@ -599,6 +799,9 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
         lockOverlay.setManaged(false);
         if (leaveButton != null) {
             leaveButton.setDisable(!exitAllowed);
+        }
+        if (exitAllowed) {
+            app.exitExamLockdown();
         }
     }
 
@@ -687,8 +890,10 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
                             leaveButton.setGraphic(Icons.of(exitAllowed ? Icons.LOGOUT : Icons.LOCK, 14));
                         }
                         if (exitAllowed) {
-                            app.exitExamLockdown();
-                            Ui.toast(this, "The teacher has allowed students to exit. Lockdown mode released.", true);
+                            if (!locked) {
+                                app.exitExamLockdown();
+                                Ui.toast(this, "The teacher has allowed students to exit. Lockdown mode released.", true);
+                            }
                         } else {
                             app.enterExamLockdown();
                             Ui.toast(this, "The teacher has locked the exam. Fullscreen lockdown enabled.", false);
@@ -726,6 +931,10 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     }
 
     private void launch(List<AppEntry> chosen) {
+        if (chosen == null || chosen.isEmpty()) {
+            return;
+        }
+        SystemInputGuard.allowExternalWindowTemporarily();
         for (AppEntry entry : chosen) {
             if (!AppLauncher.isAvailable(entry)) {
                 Ui.toast(this, "\u201c" + entry.name() + "\u201d is allowed for this room, but is not installed on this PC. Please contact your supervisor if you need it.", false);
@@ -870,6 +1079,6 @@ public class StudentRoomView extends StudentShell implements ExamWorkspaceApp.Le
     }
 
     public boolean canExit() {
-        return exitAllowed;
+        return exitAllowed && !locked;
     }
 }

@@ -26,15 +26,23 @@ import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.geometry.Pos;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.Node;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Label;
+import javafx.scene.input.Clipboard;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.StackPane;
 import javafx.scene.layout.VBox;
+import javafx.scene.paint.Color;
+import javafx.stage.Screen;
 import javafx.stage.Stage;
+import javafx.stage.StageStyle;
 import javafx.util.Duration;
+
+import java.util.ArrayList;
+import java.util.List;
 
 public class ExamWorkspaceApp extends Application {
 
@@ -47,6 +55,7 @@ public class ExamWorkspaceApp extends Application {
     private final VBox toastLayer = new VBox(8);
     private Parent currentView;
     private Stage primaryStage;
+    private final List<Stage> secondaryScreenOverlays = new ArrayList<>();
 
     @Override
     public void start(Stage stage) {
@@ -77,6 +86,12 @@ public class ExamWorkspaceApp extends Application {
         Theme.applyTo(scene);
 
         stage.setTitle(AppInfo.WINDOW_TITLE);
+        try (var iconStream = ExamWorkspaceApp.class.getResourceAsStream("logo.png")) {
+            if (iconStream != null) {
+                stage.getIcons().add(new javafx.scene.image.Image(iconStream));
+            }
+        } catch (Exception ignored) {
+        }
         stage.setMinWidth(920);
         stage.setMinHeight(620);
         this.primaryStage = stage;
@@ -200,28 +215,76 @@ public class ExamWorkspaceApp extends Application {
     }
 
     public void enterExamLockdown() {
+        try {
+            Clipboard.getSystemClipboard().clear();
+        } catch (Throwable ignored) {
+        }
         if (primaryStage != null) {
             primaryStage.setFullScreenExitHint("");
             primaryStage.setFullScreenExitKeyCombination(javafx.scene.input.KeyCombination.NO_MATCH);
-            primaryStage.setAlwaysOnTop(true);
-            primaryStage.setFullScreen(true);
+            if (!primaryStage.isAlwaysOnTop()) {
+                primaryStage.setAlwaysOnTop(true);
+            }
+            if (!primaryStage.isFullScreen()) {
+                primaryStage.setFullScreen(true);
+            }
             com.examworkspace.ui.WindowsTaskbarHelper.hideTaskbar();
+            coverSecondaryScreens();
         }
         // Block the Windows key / Alt+Tab / system-switch input paths, defeat
         // touchpad gesture switching (Task View, virtual desktops), and keep the
         // exam window in front when a shell surface (Start, Task View, desktop)
-        // grabs the foreground. All three layers are exam-lockdown-only and
-        // fully released by exitExamLockdown().
+        // or unapproved background app grabs the foreground.
         com.examworkspace.ui.SystemInputGuard.engage();
     }
 
     public void exitExamLockdown() {
+        com.examworkspace.ui.SystemInputGuard.setWorkspaceLocked(false);
         com.examworkspace.ui.SystemInputGuard.release();
+        closeSecondaryScreenOverlays();
         if (primaryStage != null) {
             primaryStage.setFullScreen(false);
             primaryStage.setAlwaysOnTop(false);
             com.examworkspace.ui.WindowsTaskbarHelper.showTaskbar();
         }
+    }
+
+    private void coverSecondaryScreens() {
+        closeSecondaryScreenOverlays();
+        try {
+            Screen primary = Screen.getPrimary();
+            for (Screen screen : Screen.getScreens()) {
+                if (screen.equals(primary)) {
+                    continue;
+                }
+                Rectangle2D bounds = screen.getBounds();
+                Stage overlay = new Stage(StageStyle.UNDECORATED);
+                overlay.setX(bounds.getMinX());
+                overlay.setY(bounds.getMinY());
+                overlay.setWidth(bounds.getWidth());
+                overlay.setHeight(bounds.getHeight());
+                overlay.setAlwaysOnTop(true);
+                Label msg = new Label("Secondary display locked during exam");
+                msg.setStyle("-fx-text-fill: #64748b; -fx-font-size: 16px;");
+                StackPane pane = new StackPane(msg);
+                pane.setStyle("-fx-background-color: #090d16;");
+                overlay.setScene(new Scene(pane, Color.web("#090d16")));
+                overlay.setOnCloseRequest(javafx.event.Event::consume);
+                overlay.show();
+                secondaryScreenOverlays.add(overlay);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void closeSecondaryScreenOverlays() {
+        for (Stage overlay : secondaryScreenOverlays) {
+            try {
+                overlay.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        secondaryScreenOverlays.clear();
     }
 
     private void setContent(Parent view) {

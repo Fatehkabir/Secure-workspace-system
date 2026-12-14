@@ -1,6 +1,8 @@
 package com.examworkspace.ui;
 
 import com.examworkspace.AppInfo;
+import com.examworkspace.monitor.SecurityReadinessService;
+import com.sun.jna.Native;
 import com.sun.jna.Platform;
 import com.sun.jna.Pointer;
 import com.sun.jna.platform.win32.Advapi32Util;
@@ -11,6 +13,7 @@ import com.sun.jna.platform.win32.WinDef;
 import com.sun.jna.platform.win32.WinReg;
 import com.sun.jna.platform.win32.WinUser;
 import com.sun.jna.ptr.IntByReference;
+import com.sun.jna.win32.StdCallLibrary;
 
 import java.util.HashMap;
 import java.util.List;
@@ -90,16 +93,22 @@ public final class SystemInputGuard {
      * Disables the app switcher / Task View / virtual-desktop slide gestures.
      */
     private static final List<String> TOUCHPAD_GESTURE_VALUES =
-            List.of("ThreeFingerSlideEnabled", "FourFingerSlideEnabled");
+            List.of("ThreeFingerSlideEnabled", "FourFingerSlideEnabled", "ThreeFingerTapEnabled");
 
     // ---- Virtual-key codes (WinUser.VK_* is not typed in JNA for all of these) ----
     private static final int VK_ESCAPE = 0x1B;
     private static final int VK_TAB = 0x09;
     private static final int VK_SPACE = 0x20;
     private static final int VK_F4 = 0x73;
+    private static final int VK_F11 = 0x7A;
+    private static final int VK_F12 = 0x7B;
+    private static final int VK_I = 0x49;
+    private static final int VK_W = 0x57;
+    private static final int VK_Q = 0x51;
     private static final int VK_LWIN = 0x5B;
     private static final int VK_RWIN = 0x5C;
     private static final int VK_CONTROL = 0x11;
+    private static final int VK_SHIFT = 0x10;
     /** ALT key, used for the standard "tap ALT to gain SetForegroundWindow rights" trick. */
     private static final int VK_MENU = 0x12;
 
@@ -114,8 +123,20 @@ public final class SystemInputGuard {
     private static final int SW_RESTORE = 9;
     private static final int SWP_NOSIZE = 0x1;
     private static final int SWP_NOMOVE = 0x2;
+    private static final int SWP_NOACTIVATE = 0x10;
     private static final int SWP_SHOWWINDOW = 0x40;
+    private static final int WM_SETTINGCHANGE = 0x001A;
+    private static final int SMTO_ABORTIFHUNG = 0x0002;
+    private static final int SM_CXSCREEN = 0;
+    private static final int SM_CYSCREEN = 1;
+
+    private interface LockUser32 extends StdCallLibrary {
+        LockUser32 INSTANCE = Native.load("user32", LockUser32.class);
+        boolean ClipCursor(WinDef.RECT lpRect);
+    }
     private static final WinDef.HWND HWND_TOPMOST = new WinDef.HWND(new Pointer(-1));
+    private static final WinDef.HWND HWND_NOTOPMOST = new WinDef.HWND(new Pointer(-2));
+    private static final WinDef.HWND HWND_BROADCAST = new WinDef.HWND(new Pointer(0xFFFF));
 
     /**
      * Processes whose windows are Windows-shell surfaces, never real student apps.
@@ -159,11 +180,58 @@ public final class SystemInputGuard {
     /** Windows thread id of the hook pump thread (needed for PostThreadMessage). */
     private static volatile int hookWinThreadId;
     private static volatile ScheduledExecutorService watchdog;
-    /** Consecutive ticks in which the foreground was not ours (shell surfaces only). */
+    /** Consecutive ticks in which the foreground was not ours (shell surfaces / locked reclaim). */
     private static volatile int foreignForegroundTicks;
+    private static volatile boolean topmostLowered = false;
+    private static volatile long externalLaunchGraceUntilMs = 0;
+    private static volatile boolean workspaceLocked = false;
     private static final Map<String, Integer> savedTouchpadValues = new HashMap<>();
 
     private SystemInputGuard() {
+    }
+
+    /**
+     * Tells the guard whether the workspace is currently locked due to a violation.
+     * While locked, the watchdog reclaims focus from ALL windows (not only shell
+     * surfaces) and immediately pulls the lock screen back to the front.
+     */
+    public static void setWorkspaceLocked(boolean locked) {
+        workspaceLocked = locked;
+        if (!Platform.isWindows()) {
+            return;
+        }
+        if (locked) {
+            externalLaunchGraceUntilMs = 0;
+            clipCursorToPrimaryScreen();
+            if (engaged) {
+                onShellForeground();
+            }
+        } else {
+            releaseCursorClip();
+        }
+    }
+
+    private static void clipCursorToPrimaryScreen() {
+        try {
+            int w = User32.INSTANCE.GetSystemMetrics(SM_CXSCREEN);
+            int h = User32.INSTANCE.GetSystemMetrics(SM_CYSCREEN);
+            if (w > 0 && h > 0) {
+                WinDef.RECT rect = new WinDef.RECT();
+                rect.left = 0;
+                rect.top = 0;
+                rect.right = w;
+                rect.bottom = h;
+                LockUser32.INSTANCE.ClipCursor(rect);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private static void releaseCursorClip() {
+        try {
+            LockUser32.INSTANCE.ClipCursor(null);
+        } catch (Throwable ignored) {
+        }
     }
 
     // ---------------------------------------------------------------- lifecycle
@@ -180,6 +248,7 @@ public final class SystemInputGuard {
             engaged = true;
             foreignForegroundTicks = 0;
             log("engaged");
+            releaseCursorClip();
             if (!Platform.isWindows()) {
                 log("non-Windows platform -- keyboard/gesture lock is inactive (monitor keeps working)");
                 return;
@@ -191,8 +260,16 @@ public final class SystemInputGuard {
             }
             try {
                 installKeyboardHook();
+                SecurityReadinessService.report(
+                        SecurityReadinessService.Component.KEYBOARD_HOOK,
+                        hookHandle != null ? SecurityReadinessService.Status.READY : SecurityReadinessService.Status.DEGRADED,
+                        hookHandle != null ? "WH_KEYBOARD_LL active" : "Keyboard hook handle null");
             } catch (Throwable t) {
                 log("keyboard hook could not be installed: " + t.getMessage());
+                SecurityReadinessService.report(
+                        SecurityReadinessService.Component.KEYBOARD_HOOK,
+                        SecurityReadinessService.Status.FAILED,
+                        t.getMessage());
             }
             try {
                 startWatchdog();
@@ -317,7 +394,7 @@ public final class SystemInputGuard {
     private static WinDef.LRESULT lowLevelKeyboardProc(int nCode, WinDef.WPARAM wParam,
                                                        WinUser.KBDLLHOOKSTRUCT info) {
         try {
-            if (nCode >= 0 && info != null && shouldBlockKey(info.vkCode, info.flags, isCtrlDown())) {
+            if (nCode >= 0 && info != null && shouldBlockKey(info.vkCode, info.flags, isCtrlDown(), isShiftDown())) {
                 return new WinDef.LRESULT(1); // swallow the key before any app or the shell sees it
             }
         } catch (Throwable t) {
@@ -350,6 +427,10 @@ public final class SystemInputGuard {
      * @return true when the key must be swallowed before it reaches any app
      */
     static boolean shouldBlockKey(int vkCode, int hookFlags, boolean ctrlDown) {
+        return shouldBlockKey(vkCode, hookFlags, ctrlDown, false);
+    }
+
+    static boolean shouldBlockKey(int vkCode, int hookFlags, boolean ctrlDown, boolean shiftDown) {
         boolean altDown = (hookFlags & LLKHF_ALTDOWN) != 0;
         // 1) Windows keys: block press AND release. This kills the Start menu and
         //    every Win+X combination (Win+Tab, Win+D, Win+E, Win+L, Win+arrow ...).
@@ -369,12 +450,28 @@ public final class SystemInputGuard {
         if (vkCode == VK_ESCAPE && ctrlDown) {
             return true;
         }
+        // 5) Browser DevTools shortcuts (F12, Ctrl+Shift+I).
+        if (vkCode == VK_F12 || (ctrlDown && shiftDown && vkCode == VK_I)) {
+            return true;
+        }
+        // 6) While workspace is locked, also block F11 (fullscreen toggle) and Ctrl+W / Ctrl+Q.
+        if (workspaceLocked && (vkCode == VK_F11 || (ctrlDown && (vkCode == VK_W || vkCode == VK_Q)))) {
+            return true;
+        }
         return false;
     }
 
     private static boolean isCtrlDown() {
         try {
             return (User32.INSTANCE.GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean isShiftDown() {
+        try {
+            return (User32.INSTANCE.GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         } catch (Throwable t) {
             return false;
         }
@@ -391,13 +488,14 @@ public final class SystemInputGuard {
             t.setDaemon(true);
             return t;
         });
-        watchdog.scheduleWithFixedDelay(SystemInputGuard::watchdogTick, 500, 500, TimeUnit.MILLISECONDS);
+        watchdog.scheduleWithFixedDelay(SystemInputGuard::watchdogTick, 150, 150, TimeUnit.MILLISECONDS);
     }
 
     private static void stopWatchdog() {
         ScheduledExecutorService w = watchdog;
         watchdog = null;
         foreignForegroundTicks = 0;
+        topmostLowered = false;
         if (w != null) {
             w.shutdownNow();
         }
@@ -414,6 +512,15 @@ public final class SystemInputGuard {
                 installKeyboardHook();
             }
 
+            // If the exam window itself was minimized (e.g. Win+Down or 3-finger swipe down),
+            // restore it immediately.
+            WinDef.HWND examHwnd = findExamWindow();
+            if (examHwnd != null && isWindowMinimized(examHwnd)) {
+                User32.INSTANCE.ShowWindow(examHwnd, SW_RESTORE);
+                onShellForeground();
+                return;
+            }
+
             WinDef.HWND foreground = User32.INSTANCE.GetForegroundWindow();
             if (foreground == null) {
                 // No foreground window = bare desktop = what a virtual-desktop switch
@@ -423,18 +530,44 @@ public final class SystemInputGuard {
             }
             if (isOwnWindow(foreground)) {
                 foreignForegroundTicks = 0;
+                if (topmostLowered && examHwnd != null && System.currentTimeMillis() > externalLaunchGraceUntilMs) {
+                    User32.INSTANCE.SetWindowPos(examHwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                    topmostLowered = false;
+                }
                 return;
             }
-            // Only shell surfaces are fought here. A real application in the
-            // foreground is legitimate (allowed apps) or the violation monitor's
-            // business (disallowed apps) -- never ours.
-            if (isShellSurface(foreground)) {
+            if (isShellSurface(foreground) || workspaceLocked) {
                 onShellForeground();
-            } else {
-                foreignForegroundTicks = 0;
+                return;
             }
+            // Non-shell application in the foreground while unlocked: deliberately do NOT
+            // push it behind the exam window. Allowed apps/websites stay usable, and
+            // unapproved apps/websites are handled by StudentRoomMonitor (5s grace ->
+            // screenshot -> violation -> lock, which then sets workspaceLocked=true).
+            foreignForegroundTicks = 0;
         } catch (Throwable t) {
             // The watchdog must never die.
+        }
+    }
+
+    /**
+     * Temporarily lowers HWND_TOPMOST on the exam window so a newly launched
+     * allowed app or secured incognito browser can appear on top.
+     */
+    public static void allowExternalWindowTemporarily() {
+        externalLaunchGraceUntilMs = System.currentTimeMillis() + 5000L;
+        if (!Platform.isWindows() || !engaged) {
+            return;
+        }
+        try {
+            WinDef.HWND examHwnd = findExamWindow();
+            if (examHwnd != null) {
+                User32.INSTANCE.SetWindowPos(examHwnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                topmostLowered = true;
+            }
+        } catch (Throwable ignored) {
         }
     }
 
@@ -447,17 +580,16 @@ public final class SystemInputGuard {
         try {
             User32.INSTANCE.SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
-            if (foreignForegroundTicks <= 3) {
-                // Gentle path: the ALT tap grants SetForegroundWindow rights to this
-                // process; shell flyouts (Start, Task View, toasts) close as soon as
-                // they lose activation.
+            if (workspaceLocked) {
+                clipCursorToPrimaryScreen();
+            }
+            // Gently bring the exam/lock window to the front without minimizing it
+            // (minimizing a fullscreen JavaFX stage triggers an iconify/fullscreen loop).
+            if (foreignForegroundTicks == 1) {
                 tapAltKey();
-                User32.INSTANCE.SetForegroundWindow(hwnd);
-            } else {
-                // Firm path (~2 s lost): minimize + restore reliably steals focus back.
-                User32.INSTANCE.ShowWindow(hwnd, SW_MINIMIZE);
-                User32.INSTANCE.ShowWindow(hwnd, SW_RESTORE);
-                User32.INSTANCE.SetForegroundWindow(hwnd);
+            }
+            User32.INSTANCE.SetForegroundWindow(hwnd);
+            if (foreignForegroundTicks > 5) {
                 foreignForegroundTicks = 0;
             }
         } catch (Throwable t) {
@@ -491,6 +623,15 @@ public final class SystemInputGuard {
     }
 
     private static WinDef.HWND findExamWindow() {
+        if (workspaceLocked) {
+            try {
+                WinDef.HWND lockHwnd = User32.INSTANCE.FindWindow(null, AppInfo.WINDOW_TITLE + " \u2014 Locked");
+                if (lockHwnd != null && isOwnWindow(lockHwnd) && User32.INSTANCE.IsWindowVisible(lockHwnd)) {
+                    return lockHwnd;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
         try {
             WinDef.HWND byTitle = User32.INSTANCE.FindWindow(null, WINDOW_TITLE);
             if (byTitle != null && isOwnWindow(byTitle)) {
@@ -584,33 +725,75 @@ public final class SystemInputGuard {
 
     private static void suppressTouchpadGestures() {
         savedTouchpadValues.clear();
+        if (!Advapi32Util.registryKeyExists(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY)) {
+            return; // no precision touchpad key on this machine
+        }
+        boolean changed = false;
         for (String value : TOUCHPAD_GESTURE_VALUES) {
             try {
-                if (!Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value)) {
-                    continue; // no precision touchpad (or gesture never configured) -- leave untouched
-                }
-                int current = Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value);
-                savedTouchpadValues.put(value, current);
-                if (current != 0) {
+                if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value)) {
+                    int current = Advapi32Util.registryGetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value);
+                    savedTouchpadValues.put(value, current);
+                    if (current != 0) {
+                        Advapi32Util.registrySetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value, 0);
+                        changed = true;
+                        log("touchpad gesture '" + value + "' suppressed (was " + current + ")");
+                    }
+                } else {
+                    savedTouchpadValues.put(value, -1); // sentinel: did not exist previously
                     Advapi32Util.registrySetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, value, 0);
-                    log("touchpad gesture '" + value + "' suppressed (was " + current + ")");
+                    changed = true;
+                    log("touchpad gesture '" + value + "' suppressed (created as 0)");
                 }
             } catch (Throwable t) {
                 log("could not suppress touchpad gesture '" + value + "': " + t.getMessage());
             }
         }
+        if (changed) {
+            broadcastSettingChange();
+        }
     }
 
     private static void restoreTouchpadGestures() {
+        boolean changed = false;
         for (Map.Entry<String, Integer> e : savedTouchpadValues.entrySet()) {
             try {
-                Advapi32Util.registrySetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, e.getKey(), e.getValue());
+                if (e.getValue() == -1) {
+                    if (Advapi32Util.registryValueExists(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, e.getKey())) {
+                        Advapi32Util.registryDeleteValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, e.getKey());
+                        changed = true;
+                    }
+                } else {
+                    Advapi32Util.registrySetIntValue(WinReg.HKEY_CURRENT_USER, TOUCHPAD_KEY, e.getKey(), e.getValue());
+                    changed = true;
+                }
                 log("touchpad gesture '" + e.getKey() + "' restored to " + e.getValue());
             } catch (Throwable t) {
                 log("could not restore touchpad gesture '" + e.getKey() + "': " + t.getMessage());
             }
         }
         savedTouchpadValues.clear();
+        if (changed) {
+            broadcastSettingChange();
+        }
+    }
+
+    private static boolean isWindowMinimized(WinDef.HWND hwnd) {
+        try {
+            int style = User32.INSTANCE.GetWindowLong(hwnd, WinUser.GWL_STYLE);
+            return (style & 0x20000000) != 0; // WS_MINIMIZE
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static void broadcastSettingChange() {
+        try {
+            User32.INSTANCE.SendMessageTimeout(
+                    HWND_BROADCAST, WM_SETTINGCHANGE, new WinDef.WPARAM(0), new WinDef.LPARAM(0),
+                    SMTO_ABORTIFHUNG, 500, new WinDef.DWORDByReference());
+        } catch (Throwable ignored) {
+        }
     }
 
     private static void log(String message) {
