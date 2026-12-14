@@ -1,6 +1,7 @@
 package com.examworkspace.monitor;
 
 import com.examworkspace.db.Database;
+import com.examworkspace.db.LocalSecretProtector;
 
 import java.io.BufferedReader;
 import java.io.BufferedWriter;
@@ -63,24 +64,16 @@ public final class OfflineViolationQueue {
             long now = System.currentTimeMillis();
             Path file = dir.resolve("v_" + roomId + "_" + now + "_" + System.nanoTime() + ".dat");
 
-            try (BufferedWriter w = Files.newBufferedWriter(file, StandardCharsets.UTF_8)) {
-                w.write(String.valueOf(roomId));
-                w.newLine();
-                w.write(studentId == null ? "" : String.valueOf(studentId));
-                w.newLine();
-                w.write(rollNumber == null ? "" : rollNumber);
-                w.newLine();
-                w.write(studentName == null ? "" : studentName);
-                w.newLine();
-                w.write(detectedApp == null ? "" : detectedApp);
-                w.newLine();
-                w.write(executablePath == null ? "" : executablePath);
-                w.newLine();
-                w.write(String.valueOf(now));
-                w.newLine();
-                w.write(screenshotBase64 == null ? "" : screenshotBase64);
-                w.newLine();
-            }
+            String payload = String.join("\n",
+                    String.valueOf(roomId),
+                    studentId == null ? "" : String.valueOf(studentId),
+                    rollNumber == null ? "" : rollNumber,
+                    studentName == null ? "" : studentName,
+                    detectedApp == null ? "" : detectedApp,
+                    executablePath == null ? "" : executablePath,
+                    String.valueOf(now),
+                    screenshotBase64 == null ? "" : screenshotBase64);
+            Files.writeString(file, LocalSecretProtector.protect(payload), StandardCharsets.UTF_8);
             System.out.println("[OfflineViolationQueue] Saved violation locally for " + studentName + ": " + detectedApp);
         } catch (IOException e) {
             System.err.println("[OfflineViolationQueue] Failed to save offline violation: " + e.getMessage());
@@ -141,7 +134,9 @@ public final class OfflineViolationQueue {
     }
 
     private static PendingViolation readViolation(Path file) throws IOException {
-        try (BufferedReader r = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+        String raw = Files.readString(file, StandardCharsets.UTF_8);
+        String decrypted = LocalSecretProtector.unprotect(raw.trim());
+        try (BufferedReader r = new BufferedReader(new java.io.StringReader(decrypted))) {
             String line1 = r.readLine();
             if (line1 == null) return null;
             long roomId = Long.parseLong(line1.trim());

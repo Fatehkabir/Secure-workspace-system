@@ -212,7 +212,7 @@ public final class Database {
             Properties props = new Properties();
             props.setProperty("db.url", url != null ? url : "");
             props.setProperty("db.user", user != null ? user : "examuser");
-            props.setProperty("db.password", password != null ? password : "");
+            props.setProperty("db.password", password != null ? LocalSecretProtector.protect(password) : "");
             try (OutputStream out = Files.newOutputStream(cfgPath)) {
                 props.store(out, "Exam Workspace Database Configuration");
             }
@@ -244,7 +244,8 @@ public final class Database {
                 System.getenv().getOrDefault("EXAMWORKSPACE_DB_PASSWORD", null));
 
         String user = sysUser != null ? sysUser : props.getProperty("db.user", "examuser");
-        String pass = sysPass != null ? sysPass : props.getProperty("db.password", "StrongPassword123!");
+        String rawPass = sysPass != null ? sysPass : props.getProperty("db.password", "");
+        String pass = LocalSecretProtector.unprotect(rawPass);
         String url = sysUrl != null ? sysUrl : props.getProperty("db.url", "").trim();
 
         if (url != null && !url.isEmpty() && url.startsWith("jdbc:postgresql:")) {

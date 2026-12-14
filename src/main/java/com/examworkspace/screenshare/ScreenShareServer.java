@@ -25,8 +25,12 @@ public final class ScreenShareServer {
 
     private static final Logger LOG = Logger.getLogger(ScreenShareServer.class.getName());
     static final int DEFAULT_PORT = 8766;
+    static final int MAX_CLIENTS = 120;
+    static final int MAX_FRAME_BYTES = 10 * 1024 * 1024;
+    static final int SOCKET_TIMEOUT_MS = 10_000;
 
     private final int port;
+    private final String sessionToken;
     private volatile ServerSocket serverSocket;
     private volatile boolean running;
 
@@ -43,7 +47,12 @@ public final class ScreenShareServer {
     }
 
     public ScreenShareServer(int port) {
+        this(port, null);
+    }
+
+    public ScreenShareServer(int port, String sessionToken) {
         this.port = port;
+        this.sessionToken = sessionToken;
     }
 
     /**
@@ -62,9 +71,25 @@ public final class ScreenShareServer {
         while (running) {
             try {
                 Socket client = serverSocket.accept();
-                if (!running) {
+                if (!running || clients.size() >= MAX_CLIENTS) {
                     try { client.close(); } catch (IOException ignored) {}
-                    break;
+                    if (!running) break;
+                    continue;
+                }
+                client.setSoTimeout(SOCKET_TIMEOUT_MS);
+                if (sessionToken != null && !sessionToken.isBlank()) {
+                    try {
+                        var dis = new java.io.DataInputStream(client.getInputStream());
+                        String presented = dis.readUTF();
+                        if (!sessionToken.equals(presented)) {
+                            LOG.warning("[ScreenShareServer] Rejected unauthorized client: " + client.getRemoteSocketAddress());
+                            client.close();
+                            continue;
+                        }
+                    } catch (IOException authEx) {
+                        try { client.close(); } catch (IOException ignored) {}
+                        continue;
+                    }
                 }
                 client.setTcpNoDelay(true);
                 // Large send buffer to absorb bursts smoothly
@@ -90,7 +115,7 @@ public final class ScreenShareServer {
      * @param jpegBytes compressed JPEG frame data
      */
     public void broadcast(byte[] jpegBytes) {
-        if (!running || jpegBytes == null || clients.isEmpty()) {
+        if (!running || jpegBytes == null || jpegBytes.length > MAX_FRAME_BYTES || clients.isEmpty()) {
             return;
         }
         for (ClientSession session : clients) {

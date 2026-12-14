@@ -81,6 +81,8 @@ public final class CodeRunner {
         }
     }
 
+    private static final CodeExecutionSandbox SANDBOX = new WindowsSandboxProvider();
+
     private CodeRunner() {
     }
 
@@ -240,49 +242,10 @@ public final class CodeRunner {
 
     private static ExecOut exec(List<String> cmd, Path workDir, String stdinText, Map<String, String> extraEnv,
                                 int timeoutSeconds, RunHandle handle) throws Exception {
-        ProcessBuilder pb = new ProcessBuilder(cmd);
-        pb.directory(workDir.toFile());
-        if (extraEnv != null && !extraEnv.isEmpty()) {
-            pb.environment().putAll(extraEnv);
-        }
-        Process process = pb.start();
-        handle.attach(process);
-
-        BoundedCollector stdoutCollector = new BoundedCollector(process.getInputStream());
-        BoundedCollector stderrCollector = new BoundedCollector(process.getErrorStream());
-        Thread tOut = new Thread(stdoutCollector, "ide-stdout-reader");
-        Thread tErr = new Thread(stderrCollector, "ide-stderr-reader");
-        tOut.setDaemon(true);
-        tErr.setDaemon(true);
-        tOut.start();
-        tErr.start();
-
-        // Feed custom stdin and close cleanly so Scanner/input()/cin don't hang waiting for EOF
-        Thread tIn = new Thread(() -> {
-            try (OutputStream os = process.getOutputStream()) {
-                if (stdinText != null && !stdinText.isEmpty()) {
-                    os.write(stdinText.getBytes(StandardCharsets.UTF_8));
-                    os.flush();
-                }
-            } catch (IOException ignored) {
-            }
-        }, "ide-stdin-writer");
-        tIn.setDaemon(true);
-        tIn.start();
-
-        boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
-        boolean timedOut = !finished && !handle.isCancelled();
-        if (!finished) {
-            killProcessTree(process);
-            process.waitFor(2, TimeUnit.SECONDS);
-        }
-
-        tOut.join(1000);
-        tErr.join(1000);
+        SandboxConfiguration config = SandboxConfiguration.defaults(timeoutSeconds);
+        SandboxResult res = SANDBOX.execute(cmd, workDir, stdinText, extraEnv, config, handle);
         handle.attach(null);
-
-        int exit = finished ? process.exitValue() : -1;
-        return new ExecOut(exit, timedOut, stdoutCollector.text(), stderrCollector.text());
+        return new ExecOut(res.exitCode(), res.timedOut(), res.stdout(), res.stderr());
     }
 
     private static final class BoundedCollector implements Runnable {
