@@ -264,8 +264,12 @@ public final class StudentRoomMonitor {
             monitor = new ForegroundMonitor(this::onDetected);
             try {
                 monitor.start();
+                SecurityReadinessService.report(SecurityReadinessService.Component.FOREGROUND_MONITOR,
+                        SecurityReadinessService.Status.READY, "Foreground monitor active");
             } catch (UnsatisfiedLinkError | NoClassDefFoundError err) {
                 log("Foreground-app check is unavailable on this operating system (Windows is required).");
+                SecurityReadinessService.report(SecurityReadinessService.Component.FOREGROUND_MONITOR,
+                        SecurityReadinessService.Status.FAILED, err.getMessage());
                 monitor = null;
                 return;
             }
@@ -647,6 +651,36 @@ public final class StudentRoomMonitor {
         return false;
     }
 
+    /**
+     * Returns true when the given foreground process is approved for this room
+     * (either an allowed application or a browser when the website allowlist is enabled).
+     * Used by {@code SystemInputGuard} so allowed apps stay in front while unapproved
+     * background apps are pushed behind the exam window.
+     */
+    public boolean isForegroundApproved(String exeName, String exePath, String windowTitle) {
+        String exe = exeName == null ? "" : exeName.toLowerCase(Locale.ROOT).trim();
+        String path = exePath == null ? "" : exePath.toLowerCase(Locale.ROOT).trim();
+        String title = windowTitle == null ? "" : windowTitle;
+
+        if (urlPolicy != null && urlPolicy.enabled() && BrowserProcesses.isBrowser(exe)) {
+            return !isDisallowedBrowserAiOrExtensionTitle(title);
+        }
+        RoomLookup.RoomInfo room = roomInfo;
+        if (room != null && (room.isAllowed(exe) || (!path.isEmpty() && room.isAllowed(path)))) {
+            if (!ProcessSecurityValidator.isRenamedImposter(exeName, exePath, null)) {
+                return true;
+            }
+        }
+        for (AllowedApp allowedApp : apps) {
+            if (allowedApp.match(exeName, exePath, title).isPresent()) {
+                if (!ProcessSecurityValidator.isRenamedImposter(exeName, exePath, allowedApp)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     private Optional<String> allowReason(ForegroundMonitor.ActiveProcess p) {
         String exe = p.processName().toLowerCase(Locale.ROOT).trim();
         String path = p.executablePath() == null ? "" : p.executablePath().toLowerCase(Locale.ROOT).trim();
@@ -837,26 +871,67 @@ public final class StudentRoomMonitor {
      * managed incognito window). Runs on the refresher thread; each scan reads a
      * few preference files and costs well under a second.
      */
+    private static final long INCOGNITO_EXT_GRACE_MS = 60_000L;
+    private final java.util.concurrent.ConcurrentHashMap<String, Long> pendingIncognitoExtensionWarnings
+            = new java.util.concurrent.ConcurrentHashMap<>();
+    private volatile Consumer<String> onIncognitoWarning;
+    private volatile Runnable onIncognitoCleared;
+
+    public void setOnIncognitoWarning(Consumer<String> onIncognitoWarning, Runnable onIncognitoCleared) {
+        this.onIncognitoWarning = onIncognitoWarning;
+        this.onIncognitoCleared = onIncognitoCleared;
+    }
+
     private void maybeScanIncognitoExtensions() {
         int tick = incognitoScanTick.incrementAndGet();
-        if (tick % INCOGNITO_SCAN_EVERY_TICKS != 3) {
-            return;  // first pass ~6 s after join, then about once a minute
+        if (tick != 1 && pendingIncognitoExtensionWarnings.isEmpty() && tick % INCOGNITO_SCAN_EVERY_TICKS != 3) {
+            return;  // first pass immediately on join, then about once a minute (or every 3s while warning active)
         }
         try {
             if (locked || LockStore.hasLocalLock(roomId, fallbackName)) {
                 return;
             }
+            boolean hadPending = !pendingIncognitoExtensionWarnings.isEmpty();
             List<IncognitoExtensionScanner.IncognitoExtension> found = IncognitoExtensionScanner.scan();
+            java.util.Set<String> activeKeys = new java.util.HashSet<>();
+            for (IncognitoExtensionScanner.IncognitoExtension ext : found) {
+                activeKeys.add(ext.browser() + "|" + ext.id() + "|" + ext.name());
+            }
+            pendingIncognitoExtensionWarnings.keySet().retainAll(activeKeys);
+            if (hadPending && pendingIncognitoExtensionWarnings.isEmpty() && onIncognitoCleared != null) {
+                onIncognitoCleared.run();
+            }
+
+            long now = System.currentTimeMillis();
             for (IncognitoExtensionScanner.IncognitoExtension ext : found) {
                 String key = ext.browser() + "|" + ext.id() + "|" + ext.name();
-                if (!reportedIncognitoExtensions.add(key)) {
+                if (reportedIncognitoExtensions.contains(key)) {
                     continue;  // already reported this session
                 }
                 if (ext.aiCapable()) {
-                    log("BYPASS ATTEMPT: " + ext + " is allowed in Incognito - AI tool would run inside the exam browser.");
-                    flagIncognitoExtension(ext);
-                    return;     // workspace locks; no need to report more this round
+                    Long firstSeen = pendingIncognitoExtensionWarnings.putIfAbsent(key, now);
+                    if (firstSeen == null) {
+                        log("BYPASS WARNING (60s): " + ext + " is allowed in Incognito.");
+                        String detail = "\"" + ext.name() + "\" (" + ext.browser() + ")";
+                        if (onIncognitoWarning != null) {
+                            onIncognitoWarning.accept(detail);
+                        } else {
+                            onWarning.accept("WARNING: AI extension " + detail
+                                    + " is set to Allow in Incognito. Disable it within 60 seconds or your workspace will be locked.");
+                        }
+                    } else if (now - firstSeen >= INCOGNITO_EXT_GRACE_MS) {
+                        pendingIncognitoExtensionWarnings.remove(key);
+                        reportedIncognitoExtensions.add(key);
+                        if (onIncognitoCleared != null) {
+                            onIncognitoCleared.run();
+                        }
+                        log("BYPASS ATTEMPT (60s grace expired): " + ext + " is still allowed in Incognito.");
+                        flagIncognitoExtension(ext);
+                        return;     // workspace locks; no need to report more this round
+                    }
+                    continue;
                 }
+                reportedIncognitoExtensions.add(key);
                 log("Incognito-allowed (non-AI) extension detected: " + ext);
                 onWarning.accept("Browser extension \"" + ext.name() + "\" (" + ext.browser()
                         + ") is set to Allow in Incognito. The exam lockdown keeps extensions off, "

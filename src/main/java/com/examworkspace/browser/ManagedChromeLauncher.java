@@ -102,11 +102,14 @@ public final class ManagedChromeLauncher {
             if (exe.toLowerCase(Locale.ROOT).contains("msedge")) {
                 command.add("--inprivate");
                 command.add("--disable-extensions");
+                command.add("--disable-sync");
                 command.add("--disable-features=msEdgeSidebarSupport,msHubCopilot,msHub,msEdgeCopilot");
             } else {
                 command.add("--incognito");
                 command.add("--disable-extensions");
+                command.add("--disable-extensions-file-access-check");
                 command.add("--disable-plugins");
+                command.add("--disable-sync");
                 command.add("--disable-component-extensions-with-background-pages");
                 command.add("--disable-features=SidePanelCompanion,GeminiInChrome,ContextualSearch,OptimizationGuideModelDownloading,AiDataAnalysis,Compose,TabSearch");
             }
